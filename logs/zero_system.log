@@ -1,0 +1,38 @@
+[2026-06-19 20:33:34] [FALLO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 30.873s | Tokens: N/A | Error: Timeout excedido al esperar respuesta de Ollama local (30 segundos).
+[2026-06-19 20:34:30] [FALLO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 30.559s | Tokens: N/A | Error: Timeout excedido al esperar respuesta de Ollama local (30 segundos).
+[2026-06-19 20:40:24] [FALLO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 30.585s | Tokens: N/A | Error: Timeout excedido al esperar respuesta de Ollama local (30 segundos).
+[2026-06-19 20:43:58] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 165.690s | Tokens: Prompt: 166 | Comp: 2048 | Total: 2214
+[2026-06-19 20:58:57] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 114.131s | Tokens: Prompt: 185 | Comp: 1412 | Total: 1597
+[2026-06-19 21:14:07] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 43.201s | Tokens: Prompt: 249 | Comp: 512 | Total: 761
+[2026-06-19 21:16:10] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 40.370s | Tokens: Prompt: 268 | Comp: 512 | Total: 780
+[2026-06-19 23:28:04] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 16.536s | Tokens: Prompt: 129 | Comp: 243 | Total: 372
+[2026-06-19 23:28:58] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 7.618s | Tokens: Prompt: 288 | Comp: 171 | Total: 459
+[2026-06-19 23:29:36] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 10.657s | Tokens: Prompt: 367 | Comp: 194 | Total: 561
+[2026-06-19 23:33:25] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 216.884s | Tokens: Prompt: 441 | Comp: 1708 | Total: 2149
+[2026-06-19 23:42:24] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 197.729s | Tokens: Prompt: 575 | Comp: 1147 | Total: 1722
+[2026-06-19 23:53:00] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 322.287s | Tokens: Prompt: 955 | Comp: 2048 | Total: 3003
+[2026-06-20 12:39:12] [FALLO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 3.318s | Tokens: N/A | Error: No se pudo conectar a Ollama local en http://localhost:11434. Asegúrate de que Ollama esté encendido y ejecutándose.
+[2026-06-20 12:44:19] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 246.879s | Tokens: Prompt: 909 | Comp: 2048 | Total: 2957
+[2026-06-20 13:01:01] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 529.737s | Tokens: Prompt: 218 | Comp: 2048 | Total: 2266
+[2026-06-20 13:07:23] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 193.345s | Tokens: Prompt: 239 | Comp: 2048 | Total: 2287
+[2026-06-20 13:09:56] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 20.211s | Tokens: Prompt: 906 | Comp: 220 | Total: 1126
+[2026-06-20 13:18:31] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 15.453s | Tokens: Prompt: 964 | Comp: 224 | Total: 1188
+[2026-06-20 13:22:14] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 136.963s | Tokens: Prompt: 968 | Comp: 1122 | Total: 2090
+[2026-06-20 13:28:00] [ÉXITO] Proveedor: ollama | Modelo: qwen3:4b | Duración: 131.394s | Tokens: Prompt: 1013 | Comp: 1143 | Total: 2156
+[2026-06-20 13:29:02] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 21.150s | Tokens: Prompt: 1001 | Comp: 317 | Total: 1318
+[2026-06-20 13:42:56] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 11.947s | Tokens: Prompt: 975 | Comp: 223 | Total: 1198
+[2026-06-20 13:43:09] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 9.012s | Tokens: Prompt: 848 | Comp: 248 | Total: 1096
+[2026-06-20 13:43:30] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 10.576s | Tokens: Prompt: 834 | Comp: 295 | Total: 1129
+[2026-06-20 13:43:56] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 7.181s | Tokens: Prompt: 471 | Comp: 205 | Total: 676
+[2026-06-20 13:44:18] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 5.576s | Tokens: Prompt: 487 | Comp: 160 | Total: 647
+[2026-06-20 13:44:40] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 6.677s | Tokens: Prompt: 486 | Comp: 185 | Total: 671
+[2026-06-20 14:07:38] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 8.069s | Tokens: Prompt: 469 | Comp: 123 | Total: 592
+[2026-06-20 14:16:17] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 8.534s | Tokens: Prompt: 464 | Comp: 119 | Total: 583
+[2026-06-20 14:16:22] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 5.053s | Tokens: Prompt: 543 | Comp: 140 | Total: 683
+[2026-06-20 14:17:52] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 5.168s | Tokens: Prompt: 467 | Comp: 176 | Total: 643
+[2026-06-20 14:18:20] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 5.802s | Tokens: Prompt: 441 | Comp: 156 | Total: 597
+[2026-06-20 14:18:41] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 9.238s | Tokens: Prompt: 396 | Comp: 268 | Total: 664
+[2026-06-20 14:19:07] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 4.992s | Tokens: Prompt: 348 | Comp: 158 | Total: 506
+[2026-06-20 15:23:50] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 19.858s | Tokens: Prompt: 270 | Comp: 364 | Total: 634
+[2026-06-20 15:25:12] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 4.276s | Tokens: Prompt: 427 | Comp: 130 | Total: 557
+[2026-06-20 15:25:49] [ÉXITO] Proveedor: ollama | Modelo: qwen3:1.7b | Duración: 6.850s | Tokens: Prompt: 423 | Comp: 180 | Total: 603
