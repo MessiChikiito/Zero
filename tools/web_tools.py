@@ -1,12 +1,9 @@
-import webbrowser
-import urllib.parse
-
 from tools.registry import tools_registry
 
 
 @tools_registry.register(
     name="search_web",
-    description="Busca información en Internet usando el navegador.",
+    description="Busca en Internet abriendo la busqueda en el Opera del usuario.",
     parameters={
         "type": "object",
         "properties": {
@@ -20,14 +17,14 @@ from tools.registry import tools_registry
 )
 def search_web(query: str):
 
-    encoded = urllib.parse.quote_plus(query)
+    from tools.apps import search_in_opera
 
-    url = f"https://www.google.com/search?q={encoded}"
-
-    webbrowser.open(url)
+    result = search_in_opera(query, "google")
 
     return {
         "query": query,
-        "url": url,
+        "url": result["url"],
+        "browser": result["browser"],
+        "results": result["results"],
         "status": "opened"
     }

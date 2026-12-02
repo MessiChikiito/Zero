@@ -1,0 +1,14 @@
+# Secretos y configuración local
+.env
+
+# Entornos virtuales y cachés de Python
+venv/
+__pycache__/
+*.pyc
+
+# Logs y capturas generadas en tiempo de ejecución
+logs/
+models/
+*.db
+*.db-shm
+*.db-wal

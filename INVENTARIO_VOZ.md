@@ -1,0 +1,261 @@
+# Lista de pruebas de voz del equipo
+
+Abre el probador con `zero.bat --catalog`. Puedes buscar un nombre y probarlo sin abrirlo.
+La lista incluye el menú Inicio, rutas registradas y juegos instalados de Steam.
+Se verificó el enrutamiento desde texto. El reconocimiento con tu voz se prueba por separado.
+
+## Aplicaciones (227)
+
+- «Abre acceso por voz»
+- «Abre access»
+- «Abre administracion de equipos»
+- «Abre administracion de impresion»
+- «Abre administrador de hyper v»
+- «Abre administrador de tareas»
+- «Abre administrative tools»
+- «Abre amd bug report tool»
+- «Abre armoury crate»
+- «Abre audacity»
+- «Abre blender 5 1»
+- «Abre bloc de notas»
+- «Abre blood strike»
+- «Abre brave»
+- «Abre calculadora»
+- «Abre calendar»
+- «Abre camara»
+- «Abre character map»
+- «Abre chatgpt»
+- «Abre chrome»
+- «Abre claude»
+- «Abre claude make data folder»
+- «Abre claude ssh askpass»
+- «Abre claude ssh proxy»
+- «Abre click to do»
+- «Abre cliente de riot»
+- «Abre code»
+- «Abre command prompt»
+- «Abre component services»
+- «Abre computer management»
+- «Abre conexion a escritorio remoto»
+- «Abre configuracion»
+- «Abre configuracion del sistema»
+- «Abre control panel»
+- «Abre copias de seguridad de windows»
+- «Abre copilotapp»
+- «Abre cpu z»
+- «Abre creacion rapida de hyper v»
+- «Abre curseforge»
+- «Abre desfragmentar y optimizar unidades»
+- «Abre desktop overlay host»
+- «Abre dfrgui»
+- «Abre directiva de seguridad local»
+- «Abre discord»
+- «Abre disk cleanup»
+- «Abre edit cpu z config file»
+- «Abre editor del registro»
+- «Abre ejecutar»
+- «Abre epic games launcher»
+- «Abre escritorio remoto de chrome»
+- «Abre event viewer»
+- «Abre excel»
+- «Abre explorador de archivos»
+- «Abre file explorer»
+- «Abre files»
+- «Abre fotos»
+- «Abre gemini»
+- «Abre git bash»
+- «Abre git cmd»
+- «Abre git faqs frequently asked questions»
+- «Abre git gui»
+- «Abre github desktop»
+- «Abre google chrome»
+- «Abre grabacion de acciones de usuario»
+- «Abre grabadora de sonido»
+- «Abre herramienta recortes»
+- «Abre herramientas de windows»
+- «Abre hyper v manager»
+- «Abre idle python 3 12 64 bit»
+- «Abre idle python 3 13»
+- «Abre idle3 13»
+- «Abre iediag»
+- «Abre iediagcmd»
+- «Abre iexplore»
+- «Abre informacion del sistema»
+- «Abre iniciador iscsi»
+- «Abre introduccion»
+- «Abre iscsi initiator»
+- «Abre kde connect»
+- «Abre lghub»
+- «Abre liberador de espacio en disco»
+- «Abre licensemanagershellext»
+- «Abre livecaptions»
+- «Abre logitech g hub»
+- «Abre lupa»
+- «Abre lync»
+- «Abre magnify»
+- «Abre mapa de caracteres»
+- «Abre microsoft edge»
+- «Abre microsoft store»
+- «Abre microsoft teams»
+- «Abre minecraft for windows»
+- «Abre minecraft launcher»
+- «Abre modrinth app»
+- «Abre monitor de recursos»
+- «Abre monitor de rendimiento»
+- «Abre mplayer2»
+- «Abre ms teams»
+- «Abre ms teamsupdate»
+- «Abre msaccess»
+- «Abre msedge»
+- «Abre msi afterburner»
+- «Abre msoadfsb»
+- «Abre msoasb»
+- «Abre msoxmled»
+- «Abre mspaint»
+- «Abre musehub»
+- «Abre myasus»
+- «Abre narrador»
+- «Abre narrator»
+- «Abre navegador opera gx»
+- «Abre nierautomata»
+- «Abre node js»
+- «Abre node js command prompt»
+- «Abre notepad»
+- «Abre nvidia app»
+- «Abre obs studio»
+- «Abre odbc data sources 32 bit»
+- «Abre odbc data sources 64 bit»
+- «Abre office language preferences»
+- «Abre ollama»
+- «Abre on screen keyboard»
+- «Abre onedrive»
+- «Abre onenote»
+- «Abre onscreen control»
+- «Abre open video downloader»
+- «Abre origenes de datos odbc 32 bits»
+- «Abre origenes de datos odbc 64 bits»
+- «Abre outlook»
+- «Abre outlook classic»
+- «Abre overwolf»
+- «Abre paint»
+- «Abre paleta de comandos»
+- «Abre panel de control»
+- «Abre papelera de reciclaje»
+- «Abre people»
+- «Abre performance monitor»
+- «Abre pip3 13»
+- «Abre powerpnt»
+- «Abre powerpoint»
+- «Abre powershell»
+- «Abre powertoys preview»
+- «Abre print management»
+- «Abre programador de tareas»
+- «Abre python 3 12 64 bit»
+- «Abre python 3 12 module docs 64 bit»
+- «Abre python 3 13»
+- «Abre python3 13»
+- «Abre pythonw3 13»
+- «Abre que hay de nuevo en la ultima version»
+- «Abre radmin viewer 3»
+- «Abre radmin vpn»
+- «Abre recomplauncher»
+- «Abre recoverydrive»
+- «Abre registry editor»
+- «Abre remote desktop connection»
+- «Abre resource monitor»
+- «Abre rivatuner statistics server»
+- «Abre roblox player»
+- «Abre roblox studio»
+- «Abre run»
+- «Abre sdxhelper»
+- «Abre security configuration management»
+- «Abre seguridad de windows»
+- «Abre services»
+- «Abre servicios»
+- «Abre servicios de componentes»
+- «Abre shellmcpservers packaging»
+- «Abre simbolo del sistema»
+- «Abre skype for business»
+- «Abre skype for business recording manager»
+- «Abre skypeserver»
+- «Abre snippingtool»
+- «Abre spacedesk viewer»
+- «Abre spotify»
+- «Abre spotify cli»
+- «Abre spreadsheet compare»
+- «Abre steam»
+- «Abre steelseries gg»
+- «Abre steps recorder»
+- «Abre sticky notes new»
+- «Abre store»
+- «Abre subtitulos en directo»
+- «Abre system configuration»
+- «Abre system information»
+- «Abre tabtip»
+- «Abre task manager»
+- «Abre task scheduler»
+- «Abre teclado en pantalla»
+- «Abre telemetry log for office»
+- «Abre terminal»
+- «Abre thunderstore mod manager»
+- «Abre tiktok live studio»
+- «Abre unidad de recuperacion»
+- «Abre vertical canvas on the web»
+- «Abre visor de eventos»
+- «Abre visual studio code»
+- «Abre vlc»
+- «Abre vlc media player»
+- «Abre vlc media player reset preferences and cache files»
+- «Abre vmcreate»
+- «Abre voiceaccess»
+- «Abre wab»
+- «Abre wabmig»
+- «Abre whatsapp»
+- «Abre windirstat»
+- «Abre windows defender firewall con seguridad avanzada»
+- «Abre windows defender firewall with advanced security»
+- «Abre windows media player legacy»
+- «Abre windows powershell»
+- «Abre windows powershell ise 5 1»
+- «Abre windows powershell ise 5 1 x86»
+- «Abre windows powershell x86»
+- «Abre windowspackagemanagerserver»
+- «Abre winget»
+- «Abre winrar»
+- «Abre winword»
+- «Abre wmplayer»
+- «Abre wondershare filmora 14»
+- «Abre word»
+- «Abre wsl»
+- «Abre wsl settings»
+- «Abre wt»
+- «Abre xbox»
+- «Abre xboxpcappadminserver»
+- «Abre xboxpcappce»
+- «Abre zero»
+
+## Steam (23)
+
+- «Juega a Antivirus Survivors 2003 Professional Demo en Steam»
+- «Juega a Blasphemous en Steam»
+- «Juega a Brawlhalla en Steam»
+- «Juega a Buckshot Roulette en Steam»
+- «Juega a Dead as Disco en Steam»
+- «Juega a DUSK en Steam»
+- «Juega a Halo: The Master Chief Collection en Steam»
+- «Juega a Hotline Miami en Steam»
+- «Juega a Human Fall Flat en Steam»
+- «Juega a Left 4 Dead 2 en Steam»
+- «Juega a Muck en Steam»
+- «Juega a NieR:Automata™ en Steam»
+- «Juega a Parasocial | パラソーシャル en Steam»
+- «Juega a Resident Evil 6 en Steam»
+- «Juega a Risk of Rain 2 en Steam»
+- «Juega a ROBOBEAT en Steam»
+- «Juega a Severed Steel en Steam»
+- «Juega a Steamworks Common Redistributables en Steam»
+- «Juega a SUPERHOT en Steam»
+- «Juega a Terraria en Steam»
+- «Juega a tModLoader en Steam»
+- «Juega a ULTRAKILL en Steam»
+- «Juega a Wallpaper Engine en Steam»

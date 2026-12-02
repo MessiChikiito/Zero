@@ -40,8 +40,36 @@ class ToolRegistry:
         tool_info = self._registry[name]
         func = tool_info["func"]
 
+        schema = tool_info.get("parameters") or {}
+        properties = schema.get("properties") or {}
+        if properties:
+            # El modelo a veces inventa argumentos (p. ej. "profile"); se ignoran
+            # en lugar de tumbar una accion que por lo demas era correcta.
+            arguments = {key: value for key, value in arguments.items() if key in properties}
+        required = [item for item in schema.get("required", []) if item not in arguments]
+        if required:
+            return {
+                "success": False,
+                "tool": name,
+                "error": (
+                    f"Faltan argumentos obligatorios: {required}. "
+                    f"Esquema esperado: {schema}"
+                ),
+            }
+
         try:
             result = func(**arguments)
+            if isinstance(result, dict):
+                failed = any(result.get(key) is False for key in ("success", "ok", "sent", "found", "applied"))
+                if name == "browser_navigate" and isinstance(result.get("status"), int):
+                    failed |= result["status"] >= 400
+                if failed:
+                    return {
+                        "success": False,
+                        "tool": name,
+                        "result": result,
+                        "error": result.get("error") or result.get("reason") or "El resultado de la herramienta indica un fallo.",
+                    }
             return {
                 "success": True,
                 "tool": name,

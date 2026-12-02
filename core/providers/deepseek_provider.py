@@ -9,21 +9,28 @@ class DeepSeekProvider:
     def __init__(self):
         self.api_key = settings.deepseek_api_key
         self.base_url = "https://api.deepseek.com/v1/chat/completions"
-        self.timeout = None
+        self.timeout = httpx.Timeout(60.0, connect=5.0)
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.api_key and self.api_key != "tu_api_key_aqui")
 
     async def generate_response(
         self, 
         model: str,
         messages: List[Dict[str, str]], 
         temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None
+        max_tokens: Optional[int] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[str] = None,
+        json_output: bool | Dict[str, Any] = False,
     ) -> Dict[str, Any]:
         """
         Envía un historial de mensajes a DeepSeek de forma asíncrona.
         Retorna la respuesta y estructura unificada de consumo.
         """
         # Verificación de la API Key
-        if not self.api_key or self.api_key == "tu_api_key_aqui":
+        if not self.is_configured:
             return {
                 "success": False,
                 "error": "Configuración incompleta: DEEPSEEK_API_KEY no está configurada o contiene el placeholder de ejemplo."
@@ -36,12 +43,20 @@ class DeepSeekProvider:
         }
 
         cargo = {
-            "model": model,
+            "model": "deepseek-flash",
             "messages": messages,
             "temperature": temperature if temperature is not None else settings.temperature,
             "max_tokens": max_tokens if max_tokens is not None else settings.max_tokens,
             "stream": False
         }
+
+        if json_output:
+            cargo["response_format"] = {"type": "json_object"}
+            cargo["thinking"] = {"type": "disabled"}
+
+        if tools:
+            cargo["tools"] = tools
+            cargo["tool_choice"] = tool_choice or "auto"
 
         try:
             async with httpx.AsyncClient() as client:
@@ -78,13 +93,15 @@ class DeepSeekProvider:
                 if not choices:
                     return {"success": False, "error": "DeepSeek retornó una respuesta vacía."}
                 
-                content = choices[0].get("message", {}).get("content", "")
+                message = choices[0].get("message", {}) or {}
+                content = message.get("content", "") or ""
                 usage = data.get("usage", {})
                 
                 return {
                     "success": True,
                     "content": content,
-                    "model": data.get("model", model),
+                    "tool_calls": message.get("tool_calls") or [],
+                    "model": data.get("model", "deepseek-flash"),
                     "usage": {
                         "prompt_tokens": usage.get("prompt_tokens", 0),
                         "completion_tokens": usage.get("completion_tokens", 0),
@@ -94,7 +111,7 @@ class DeepSeekProvider:
         except httpx.TimeoutException:
             return {
                 "success": False,
-                "error": "Excedido el tiempo de espera de 45s con la API de DeepSeek.",
+                "error": "Excedido el tiempo de espera de 60s con la API de DeepSeek.",
                 "details": "TimeoutException"
             }
         except Exception as e:
@@ -106,7 +123,7 @@ class DeepSeekProvider:
 
     async def is_available(self) -> bool:
         """Comprueba disponibilidad técnica para realizar llamadas."""
-        if not self.api_key or self.api_key == "tu_api_key_aqui":
+        if not self.is_configured:
             return False
         # Ping básico opcional a DeepSeek para comprobar red
         try:

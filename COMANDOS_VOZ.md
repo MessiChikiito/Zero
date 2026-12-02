@@ -1,0 +1,154 @@
+# Comandos de voz de Zero
+
+Di **«Hola Zero»** u **«Oye Zero»**, espera el aviso y da la orden.
+El popup muestra **«Pídeme algo»** tras cinco segundos sin una orden. Si pasan
+otros cinco segundos sin una orden válida, se cierra. También puedes decir
+**«cerrar»** o pulsar la **X**. Una orden válida reinicia la espera.
+
+## Comandos y preguntas
+
+| Di | Qué sucede |
+| --- | --- |
+| «Abre Discord» | Abre Discord de escritorio. |
+| «Discord», «Llamada de Discord», «Únete a la llamada» o «Métete a la llamada» | Pregunta «¿Juegos o Hablar?». Responde con el canal. |
+| «Llamada de Discord en Juegos» o «Métete a la llamada en Hablar» | Selecciona ese canal de Los Papus. |
+| «Abre una herramienta» | Pregunta por Calculadora, Bloc de notas o Paint. |
+| «Abre un navegador» | Pregunta por Chrome u Opera. |
+| «Abre un sitio» | Pregunta por YouTube, Netflix o Wikipedia. |
+| «¿Qué hora es?» o «Dime la hora» | Muestra la hora local. |
+| «¿Qué día es hoy?» o «¿Cuál es la fecha?» | Muestra la fecha local. |
+| «Cerrar», «Cierra» o «Cierra el popup» | Cierra el popup de voz. |
+
+Para usar Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README.
+
+Si Zero muestra «Discord necesita el foco», cambia a Discord con Alt+Tab en un máximo de 12 segundos. Zero continúa con el canal que ya elegiste.
+
+## Abrir destinos
+
+Usa «Abre» seguido de un nombre. También puedes probar «Lanza», «Inicia» o
+«Arranca», y «Juega a» para los juegos. Los programas y juegos deben estar instalados.
+También puedes usar los nombres exactos del [inventario local](INVENTARIO_VOZ.md).
+Por ejemplo, «Abre Audacity» o «Juega a Brawlhalla en Steam».
+
+- Carpetas de Windows que puedes probar: Descargas, Documentos, Escritorio,
+  Imágenes, Música, Vídeos y Capturas. Su disponibilidad depende de tu cuenta.
+- Web: di un dominio, por ejemplo «Abre Wikipedia punto org», o un favorito
+  guardado en Opera. Puedes añadir «en Opera».
+
+### Aplicaciones
+
+| Nombre | Variantes admitidas |
+| --- | --- |
+| Epic Games | epik games, epic game |
+| Steam | estin, stim |
+| Discord | discor, dis cord |
+| Spotify | espotifai, spotifai |
+| Opera | opera gx |
+| Chrome | crome, google chrome |
+| Bloc de notas | notepad, bloc |
+| Calculadora | calculator |
+| Paint | pintura |
+| Explorador | explorador de archivos |
+| Símbolo del sistema | cmd, simbolo del sistema |
+| PowerShell | power shell |
+| Terminal | Nombre directo |
+| Administrador de tareas | task manager |
+| Configuración | configuracion, ajustes, settings |
+
+### Juegos
+
+| Nombre | Variantes admitidas |
+| --- | --- |
+| Minecraft | main craft, maincraft, main kraft, mai kraft, maicraft, mi craft, imagen kraft, maine craft, minicraft |
+| Fortnite | fort night, fort nait, fortnait |
+| Roblox | ro blox, roblos |
+| Valorant | balorant, valoran |
+| League of Legends | league, lol |
+| NieR:Automata | nier automata, near automata, nir automata |
+
+### Sitios
+
+| Nombre | Variantes admitidas |
+| --- | --- |
+| YouTube | you tube, yutub, yu tub |
+| Google | gugel |
+| Wikipedia | la wikipedia, wiki pedia |
+| Netflix | net flix, netflis |
+| GitHub | git hub, guithub |
+| Amazon | amason |
+| Mercado Libre | mercadolibre |
+| Crunchyroll | crunchy rol |
+| Twitch | tuich |
+| Disney+ | disney plus, disney |
+| Prime Video | amazon prime |
+| Instagram | insta gram |
+
+## Afinar el reconocimiento
+
+En el segundo monitor, abre **Voz y ventana** en el visor. La traza de voz
+muestra la transcripción de Moonshine y la decisión.
+
+Si un comando falla, anota la frase que dijiste y lo que transcribió Moonshine.
+«Abre blog de notas» y «Llamada de disco» son variantes observadas que ya se
+asocian a «Abre Bloc de notas» y «Llamada de Discord», respectivamente.
+
+## Variantes de la prueba del catálogo
+
+Zero usa estas transcripciones completas cuando el destino sigue disponible.
+
+| Transcripción de Moonshine | Destino |
+| --- | --- |
+| juega a walpa pérez jenn en steam | «Juega a Wallpaper Engine en Steam» |
+| Juega a Ultra Kill en Steam. | «Juega a ULTRAKILL en Steam» |
+| Ahora es administrador de HyperVie. | «Abre administrador de hyper v» |
+| Abre al MinistratifTools | «Abre administrative tools» |
+| Abre Armory Create. | «Abre armoury crate» |
+| Abre chat gpt. | «Abre chatgpt» |
+| Abre Crom. | «Abre chrome» |
+| Abre Cloud. | «Abre claude» |
+| Abre cepe u zeta. | «Abre cpu z» |
+| Abre Curse Force. | «Abre curseforge» |
+| Abre teams. | «Abre microsoft teams» |
+| abre edge | «Abre microsoft edge» |
+| Abre, Mod, Rind, Av. | «Abre modrinth app» |
+| Aure Nieto tomat. | «Abre nierautomata» |
+| Abre Obedes Studio | «Abre obs studio» |
+| abre Ortluck | «Abre outlook» |
+| Juega a Blasfemus en Steam. | «Juega a Blasphemous en Steam» |
+| Juega a Brauhal en Steam. | «Juega a Brawlhalla en Steam» |
+| Juega a Bouchut-Rulette en Steam. | «Juega a Buckshot Roulette en Steam» |
+| Juega a Dead Ast Disco Ensting. | «Juega a Dead as Disco en Steam» |
+| abre task en steam | «Juega a DUSK en Steam» |
+| g. Aurex Otta y Miami, en Steam. | «Juega a Hotline Miami en Steam» |
+| Juega a Halo de Master East Collection en el St. | «Juega a Halo: The Master Chief Collection en Steam» |
+| Juega a Left Ford Dead Dunst en Steam. | «Juega a Left 4 Dead 2 en Steam» |
+| juega arris con frain dos en steam | «Juega a Risk of Rain 2 en Steam» |
+| Juega a Super Hot Ennisting. | «Juega a SUPERHOT en Steam» |
+
+## Frases propias
+
+Pulsa el botón de ajustes (el engranaje) de la cabecera o del popup para abrir
+**Configuración → Comandos de voz**. Busca una acción o selecciona una secuencia
+**TAS**, escribe una frase por línea y pulsa **Guardar frases**. **Probar frase**
+muestra qué acción activaría el texto y reconoce las frases del borrador sin
+ejecutarlas. Si una frase ya está asignada, el editor identifica la acción
+existente. El registro y la traza se gestionan en la pestaña **General**.
+
+## Animación de voz
+
+En **Configuración → Animación de voz**, elige el estilo del indicador.
+**Simular voz** permite comparar las animaciones. El panel de voz usa la
+intensidad del micrófono y guarda el estilo elegido para la próxima sesión.
+
+## Si algo no funciona
+
+La **traza de voz** viene activada: en `logs/zero_ui.log` verás cada intento con
+la transcripción y la decisión, por ejemplo:
+
+    Voz [orden] Moonshine="Abre Bloomstreet." | aceptada: abre blood strike
+    Voz [orden] Moonshine="" | sin transcripción
+
+Zero tolera nombres de apps mal pronunciados o pegados («bloomstreet»,
+«abre bloodstrike», «abre halo»): los compara con las apps instaladas por
+sonido y por prefijo. Si una frase no aparece como «aceptada», añádela en
+**Configuración → Comandos de voz** o apaga la traza en **General**.

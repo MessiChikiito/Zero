@@ -47,6 +47,13 @@ class ModelRouter:
         """
         Registra cada llamada y fallback en un archivo de texto simple.
         """
+        try:
+            from core.app_settings import activity_log_enabled
+
+            if not activity_log_enabled():
+                return
+        except Exception:
+            pass
         self._ensure_log_setup()
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -95,7 +102,7 @@ class ModelRouter:
     def switch_model(self, provider: str, model: str):
         """Permite conmutar dinámicamente de proveedor y modelo principal."""
         self._active_provider = provider.strip().lower()
-        self._active_model = model.strip()
+        self._active_model = "deepseek-flash" if self._active_provider == "deepseek" else model.strip()
 
     def _detect_mode(self, messages: List[Dict[str, str]]) -> str:
         """
@@ -105,7 +112,7 @@ class ModelRouter:
         if not messages:
             return settings.default_profile
 
-        last_text = messages[-1].get("content", "").lower()
+        last_text = str(messages[-1].get("content") or "").lower()
 
         code_keywords = [
             "python", "javascript", "typescript", "fastapi",
@@ -148,16 +155,21 @@ class ModelRouter:
         model: str,
         messages: List[Dict[str, str]],
         temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None
+        max_tokens: Optional[int] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        json_output: bool | Dict[str, Any] = False,
     ) -> Dict[str, Any]:
         """Hace la llamada delegando en el cliente de bajo nivel correspondiente."""
         provider = (provider or "").strip().lower()
 
         if provider == "deepseek":
-            return await self.deepseek.generate_response(model, messages, temperature, max_tokens)
+            return await self.deepseek.generate_response(
+                model, [message for message in messages if not message.get("local_only")],
+                temperature, max_tokens, tools=tools, json_output=json_output
+            )
 
         if provider == "ollama":
-            return await self.ollama.generate_response(model, messages, temperature, max_tokens)
+            return await self.ollama.generate_response(model, messages, temperature, max_tokens, json_output=json_output)
 
         return {
             "success": False,
@@ -171,7 +183,9 @@ class ModelRouter:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         provider: Optional[str] = None,
-        model: Optional[str] = None
+        model: Optional[str] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        json_output: bool | Dict[str, Any] = False,
     ) -> Dict[str, Any]:
         """
         Punto de entrada unificado de alto nivel.
@@ -182,27 +196,40 @@ class ModelRouter:
         profile_name = (mode or self._detect_mode(messages) or settings.default_profile).lower()
         profile = settings.get_profile(profile_name)
 
-        provider_to_use = (provider or profile["provider"]).strip().lower()
-        model_to_use = (model or profile["model"]).strip()
+        has_image = any(
+            isinstance(message.get("content"), list)
+            and any(part.get("type") == "image_url" for part in message["content"])
+            for message in messages
+        )
+        default_provider = (settings.vision_provider if has_image else profile["provider"]).strip().lower()
+        default_model = settings.vision_model if has_image else profile["model"]
+        provider_to_use = (provider or default_provider).strip().lower()
+        if provider_to_use == "deepseek":
+            model_to_use = "deepseek-flash"
+        elif model:
+            model_to_use = model.strip()
+        elif provider_to_use == default_provider:
+            model_to_use = default_model.strip()
+        else:
+            model_to_use = "qwen3-vl:2b-instruct" if has_image else "qwen3:1.7b"
 
         temperature = temperature if temperature is not None else profile["temperature"]
         max_tokens = max_tokens if max_tokens is not None else profile["max_tokens"]
-
-        print(f"[ZERO] Perfil: {profile_name}")
-        print(f"[ZERO] Provider: {provider_to_use}")
-        print(f"[ZERO] Model: {model_to_use}")
-
-        # Solo activamos fallback automático cuando el flujo base coincide con el primario configurado.
-        primary_provider = getattr(settings, "primary_provider", None)
-        primary_model = getattr(settings, "primary_model", None)
-        fallback_provider = getattr(settings, "fallback_provider", None)
-        fallback_model = getattr(settings, "fallback_model", None)
-
+        fallback_provider = settings.fallback_provider.strip().lower()
+        fallback_model = "deepseek-flash"
         use_fallback_logic = (
-            primary_provider is not None
-            and fallback_provider is not None
-            and provider_to_use == str(primary_provider).strip().lower()
-            and model_to_use == str(primary_model).strip()
+            provider_to_use == "ollama"
+            and fallback_provider == "deepseek"
+            and self.deepseek.is_configured
+            and (not has_image or settings.cloud_screen_fallback)
+        )
+        # Camino inverso: si la nube falla (sin red, 429, 5xx) se responde con
+        # Ollama. Las capturas nunca salen del equipo, asi que no aplica a imagenes.
+        local_fallback_model = (settings.ollama_model or "qwen3:1.7b").strip()
+        use_local_fallback = (
+            provider_to_use == "deepseek"
+            and not has_image
+            and local_fallback_model != model_to_use
         )
 
         # Primera llamada
@@ -211,7 +238,9 @@ class ModelRouter:
             model_to_use,
             messages,
             temperature,
-            max_tokens
+            max_tokens,
+            tools=tools,
+            json_output=json_output,
         )
         duration = time.time() - start_time
 
@@ -225,22 +254,29 @@ class ModelRouter:
                 error=result.get("error", "Error desconocido")
             )
 
-            # Fallback automático
-            if use_fallback_logic:
+            # Fallback automatico: nube<->local según quién falló
+            if use_fallback_logic or use_local_fallback:
                 fallback_reason = result.get("error", "Error imprevisto")
-
-                print(
-                    f"\n⚠️ [SISTEMA ZERO] Falló proveedor primario ({provider_to_use}). "
-                    f"Activando respaldo en {fallback_provider}..."
+                target_provider = (
+                    str(fallback_provider).strip().lower()
+                    if use_fallback_logic
+                    else "ollama"
+                )
+                target_model = (
+                    str(fallback_model).strip()
+                    if use_fallback_logic
+                    else local_fallback_model
                 )
 
                 start_fallback_time = time.time()
                 fallback_result = await self._call_provider(
-                    str(fallback_provider).strip().lower(),
-                    str(fallback_model).strip(),
+                    target_provider,
+                    target_model,
                     messages,
                     temperature,
-                    max_tokens
+                    max_tokens,
+                    tools=tools,
+                    json_output=json_output,
                 )
                 fallback_duration = time.time() - start_fallback_time
 
@@ -250,8 +286,8 @@ class ModelRouter:
                     fallback_result["profile"] = profile_name
 
                     self.log_interaction(
-                        provider=str(fallback_provider).strip().lower(),
-                        model=str(fallback_model).strip(),
+                        provider=target_provider,
+                        model=target_model,
                         duration=fallback_duration,
                         success=True,
                         usage=fallback_result.get("usage")
@@ -260,8 +296,8 @@ class ModelRouter:
 
                 # Falló también el fallback
                 self.log_interaction(
-                    provider=str(fallback_provider).strip().lower(),
-                    model=str(fallback_model).strip(),
+                    provider=target_provider,
+                    model=target_model,
                     duration=fallback_duration,
                     success=False,
                     error=f"Fallo también en fallback: {fallback_result.get('error')}"
@@ -289,6 +325,22 @@ class ModelRouter:
         result.setdefault("fallback_activated", False)
         result.setdefault("original_error", None)
         return result
+
+    async def describe_image(self, image_b64: str, prompt: str) -> Dict[str, Any]:
+        """
+        Describe una captura usando el proveedor/modelo de visión configurado.
+        Devuelve la misma estructura unificada que generate_response.
+        """
+        messages = [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+            ],
+        }]
+        return await self.generate_response(
+            messages, mode="agent", temperature=0.1, max_tokens=settings.vision_max_tokens,
+        )
 
 
 # Instancia global del router accesible por toda la aplicación Zero

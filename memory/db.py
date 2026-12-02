@@ -1,7 +1,9 @@
 import json
 import os
+import re
 import sqlite3
 import time
+from contextlib import closing
 from typing import Any, Dict, List, Optional
 
 from config import settings
@@ -23,6 +25,7 @@ def get_connection() -> sqlite3.Connection:
 
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -40,7 +43,7 @@ def init_db() -> None:
     - procedural_memory: memoria muscular, rutinas y habitos operativos.
     - tool_events: bitacora de acciones ejecutadas por herramientas.
     """
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
 
         cursor.execute(
@@ -151,9 +154,61 @@ def init_db() -> None:
             """
         )
 
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS task_feedback (
+                response_id INTEGER PRIMARY KEY,
+                rating TEXT,
+                note TEXT NOT NULL,
+                remember INTEGER NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY(response_id) REFERENCES messages(id) ON DELETE CASCADE
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS chat_workflows (
+                session_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (session_id, kind)
+            )
+        """)
+
         conn.commit()
 
     print(f"Base de datos SQLite inicializada en: '{settings.clean_db_path}'")
+
+
+def load_workflow(session_id: str, kind: str):
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            "SELECT state FROM chat_workflows WHERE session_id = ? AND kind = ?", (session_id, kind),
+        ).fetchone()
+    return json.loads(row["state"]) if row else None
+
+
+def save_workflow(session_id: str, kind: str, state: dict | None) -> None:
+    with closing(get_connection()) as conn, conn:
+        if state is None:
+            conn.execute("DELETE FROM chat_workflows WHERE session_id = ? AND kind = ?", (session_id, kind))
+        else:
+            conn.execute("""
+                INSERT INTO chat_workflows(session_id, kind, state, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id, kind) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at
+            """, (session_id, kind, json.dumps(state, ensure_ascii=False), time.time()))
+
+
+def latest_pending_workflow(session_id: str):
+    with closing(get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT kind, state FROM chat_workflows WHERE session_id = ? ORDER BY updated_at DESC",
+            (session_id,),
+        ).fetchall()
+    for row in rows:
+        state = json.loads(row["state"])
+        if row["kind"] == "desktop" or state.get("pending") or state.get("open_pending"):
+            return row["kind"], state
+    return None
 
 
 def save_message(
@@ -167,7 +222,7 @@ def save_message(
     """
     now = time.time()
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -196,7 +251,7 @@ def get_chat_history(session_id: str, limit: Optional[int] = None) -> List[Dict[
     if limit is None:
         limit = settings.context_limit
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -221,11 +276,13 @@ def clear_history(session_id: str) -> bool:
     """
     Borra solo la memoria corta de una sesion.
     """
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        deleted = cursor.rowcount
+        cursor.execute("DELETE FROM chat_workflows WHERE session_id = ?", (session_id,))
+        changes = deleted + cursor.rowcount
         conn.commit()
-        changes = cursor.rowcount
 
     return changes > 0
 
@@ -238,7 +295,7 @@ def upsert_session_summary(
     now = time.time()
     metadata_json = json.dumps(metadata or {}, ensure_ascii=False)
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -262,7 +319,7 @@ def upsert_session_summary(
 
 
 def get_session_summary(session_id: str) -> Optional[Dict[str, Any]]:
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -291,7 +348,7 @@ def save_memory(
     now = time.time()
     metadata_json = json.dumps(metadata or {}, ensure_ascii=False)
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -349,7 +406,7 @@ def search_memories(
 
     params.append(limit)
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             f"""
@@ -386,7 +443,7 @@ def save_procedure(
     now = time.time()
     metadata_json = json.dumps(metadata or {}, ensure_ascii=False)
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -417,7 +474,7 @@ def save_procedure(
 def search_procedures(query: str = "", limit: int = 10) -> List[Dict[str, Any]]:
     pattern = f"%{query.strip()}%" if query else "%"
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -445,7 +502,7 @@ def record_tool_event(
 ) -> Dict[str, Any]:
     now = time.time()
 
-    with get_connection() as conn:
+    with closing(get_connection()) as conn, conn:
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -510,3 +567,68 @@ def build_memory_context(session_id: str, query: str, limit: int = 8) -> Optiona
         "role": "system",
         "content": "Contexto interno de memoria de Zero:\n\n" + "\n\n".join(sections),
     }
+
+
+def get_task_feedback(session_id: str, response_id: int | None = None):
+    query = """
+        SELECT m.id AS response_id, m.content AS response, m.metadata, f.rating,
+               COALESCE(f.note, '') AS note, COALESCE(f.remember, 0) AS remember
+        FROM messages m LEFT JOIN task_feedback f ON f.response_id = m.id
+        WHERE m.session_id = ? AND m.role = 'assistant'
+          AND json_extract(CASE WHEN json_valid(m.metadata) THEN m.metadata END, '$.task_status') IS NOT NULL
+    """
+    parameters = [session_id]
+    if response_id is not None:
+        query += " AND m.id = ?"
+        parameters.append(response_id)
+    with closing(get_connection()) as conn, conn:
+        row = conn.execute(
+            query + " ORDER BY f.updated_at DESC, m.id DESC LIMIT 1", parameters,
+        ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    item["model_used"] = json.loads(item.pop("metadata"))["model_used"]
+    item["remember"] = bool(item["remember"])
+    return item
+
+
+def save_task_feedback(session_id: str, response_id: int, rating: str | None, note: str, remember: bool):
+    with closing(get_connection()) as conn, conn:
+        cursor = conn.execute("""
+            INSERT INTO task_feedback(response_id, rating, note, remember, updated_at)
+            SELECT id, ?, ?, ?, ? FROM messages
+            WHERE id = ? AND session_id = ? AND role = 'assistant'
+              AND json_extract(CASE WHEN json_valid(metadata) THEN metadata END, '$.task_status') IS NOT NULL
+            ON CONFLICT(response_id) DO UPDATE SET rating = excluded.rating, note = excluded.note,
+                remember = excluded.remember, updated_at = excluded.updated_at
+        """, (rating, note, remember, time.time(), response_id, session_id))
+        if not cursor.rowcount:
+            return None
+    return get_task_feedback(session_id, response_id)
+
+
+def remembered_corrections(query: str) -> list[str]:
+    common = {"para", "busca", "buscar", "abre", "dime", "cuando", "primero", "quiero", "esta", "este"}
+    def words(value):
+        return set(re.findall(r"[^\W\d_]{4,}", value.casefold())) - common
+
+    target = words(query)
+    if not target:
+        return []
+    with closing(get_connection()) as conn, conn:
+        rows = conn.execute("""
+            SELECT f.note, json_extract(m.metadata, '$.request') AS request
+            FROM task_feedback f JOIN messages m ON m.id = f.response_id
+            WHERE f.remember = 1 ORDER BY f.updated_at DESC
+        """).fetchall()
+
+    matches = []
+    for row in rows:
+        note = row["note"]
+        shared = target & words(note)
+        if (len(shared) >= 2 or (shared and target & words(row["request"] or ""))) and note not in matches:
+            matches.append(note)
+            if len(matches) == 3:
+                break
+    return matches

@@ -1,0 +1,399 @@
+"""Control de voz mediante Discord RPC y autorización OAuth2 local."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import ctypes
+import hashlib
+import json
+import os
+import queue
+import re
+import secrets
+import struct
+import tempfile
+import time
+import webbrowser
+from contextlib import asynccontextmanager
+from ctypes import wintypes
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Lock
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from core.voice_intent import DISCORD_CHANNELS, normalize
+
+_CONFIG = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero" / "discord-rpc-v1.dat"
+_PORT = 8766
+_CALLBACK = f"http://127.0.0.1:{_PORT}/callback"
+_TOKEN_URL = "https://discord.com/api/v10/oauth2/token"
+_HEADER = struct.Struct("<II")
+_MAX_FRAME = 8 * 1024 * 1024
+_TOKEN_LOCK = Lock()
+
+
+class DiscordRPCError(RuntimeError):
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
+
+
+def _is_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9]{17,20}", value) is not None
+
+
+def _save_config(config):
+    import pywintypes
+    import win32crypt
+
+    try:
+        encrypted = win32crypt.CryptProtectData(
+            json.dumps(config).encode(), "Zero Discord RPC", None, None, None, 1,
+        )
+    except pywintypes.error:
+        raise DiscordRPCError("Windows no pudo proteger la autorización de Discord.") from None
+    _CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=_CONFIG.parent, delete=False) as file:
+        file.write(encrypted)
+        temporary = Path(file.name)
+    try:
+        temporary.replace(_CONFIG)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _load_config():
+    import pywintypes
+    import win32crypt
+
+    try:
+        encrypted = _CONFIG.read_bytes()
+        _, decoded = win32crypt.CryptUnprotectData(encrypted, None, None, None, 1)
+        config = json.loads(decoded)
+        if not (
+            _is_id(config["client_id"]) and _is_id(config["user_id"])
+            and isinstance(config["access_token"], str) and config["access_token"]
+            and isinstance(config["refresh_token"], str) and config["refresh_token"]
+            and type(config["expires_at"]) in {int, float}
+        ):
+            raise ValueError
+        return config
+    except FileNotFoundError:
+        return None
+    except (OSError, pywintypes.error, TypeError, KeyError, ValueError):
+        raise DiscordRPCError("No pude leer la autorización. Vuelve a vincular Discord en Configuración.") from None
+
+
+def _verify_pipe_peer(transport):
+    import pywintypes
+    import win32api
+    import win32con
+    import win32process
+
+    handle = transport.get_extra_info("pipe")
+    if handle is None:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    query = kernel32.GetNamedPipeServerProcessId
+    query.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG))
+    query.restype = wintypes.BOOL
+    pid = wintypes.ULONG()
+    if not query(handle.fileno(), ctypes.byref(pid)):
+        return False
+    try:
+        process = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ, False, pid.value)
+        try:
+            executable = Path(win32process.GetModuleFileNameEx(process, 0))
+        finally:
+            process.Close()
+    except pywintypes.error:
+        return False
+    install_root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Discord"
+    return (
+        executable.name.casefold() == "discord.exe"
+        and executable.parent.name.casefold().startswith("app-")
+        and executable.parent.parent == install_root
+    )
+
+
+class _DiscordIPC:
+    def __init__(self, reader, writer):
+        self.reader = reader
+        self.writer = writer
+        self.user_id = None
+
+    async def _send(self, opcode, payload):
+        data = json.dumps(payload, separators=(",", ":")).encode()
+        self.writer.write(_HEADER.pack(opcode, len(data)) + data)
+        await self.writer.drain()
+
+    async def _read(self):
+        while True:
+            opcode, length = _HEADER.unpack(await self.reader.readexactly(_HEADER.size))
+            if length > _MAX_FRAME:
+                raise DiscordRPCError("Discord envió una respuesta demasiado grande.")
+            raw = await self.reader.readexactly(length)
+            if opcode == 3:
+                self.writer.write(_HEADER.pack(4, length) + raw)
+                await self.writer.drain()
+                continue
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise DiscordRPCError("Discord devolvió una respuesta RPC inválida.")
+            if opcode == 2:
+                raise DiscordRPCError("Discord cerró la conexión RPC.", payload.get("code"))
+            if opcode != 1:
+                raise DiscordRPCError("Discord devolvió una trama RPC inesperada.")
+            return payload
+
+    async def handshake(self, client_id):
+        async with asyncio.timeout(4):
+            await self._send(0, {"v": 1, "client_id": client_id})
+            response = await self._read()
+        if response.get("evt") != "READY":
+            raise DiscordRPCError("Discord rechazó iniciar RPC. Revisa el ID y el acceso de la aplicación.")
+        self.user_id = (response.get("data") or {}).get("user", {}).get("id")
+        if not _is_id(self.user_id):
+            raise DiscordRPCError("Inicia sesión en Discord de escritorio para usar RPC.")
+
+    async def command(self, command, args=None, *, wait=5):
+        nonce = secrets.token_hex(16)
+        async with asyncio.timeout(wait):
+            await self._send(1, {"cmd": command, "args": args or {}, "nonce": nonce})
+            while True:
+                response = await self._read()
+                if response.get("nonce") != nonce:
+                    continue
+                if response.get("evt") == "ERROR":
+                    code = (response.get("data") or {}).get("code")
+                    raise DiscordRPCError(f"Discord rechazó {command} (código {code}).", code)
+                if response.get("cmd") != command:
+                    raise DiscordRPCError("Discord respondió con un comando RPC inesperado.")
+                return response.get("data")
+
+
+@asynccontextmanager
+async def _connect(client_id):
+    if os.name != "nt":
+        raise DiscordRPCError("La integración RPC de Zero requiere Windows.")
+    loop = asyncio.get_running_loop()
+    for index in range(10):
+        reader = asyncio.StreamReader()
+        try:
+            transport, protocol = await asyncio.wait_for(
+                loop.create_pipe_connection(
+                    lambda: asyncio.StreamReaderProtocol(reader),
+                    rf"\\.\pipe\discord-ipc-{index}",
+                ),
+                timeout=0.4,
+            )
+        except (OSError, TimeoutError):
+            continue
+        writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+        try:
+            if not _verify_pipe_peer(transport):
+                continue
+            rpc = _DiscordIPC(reader, writer)
+            await rpc.handshake(client_id)
+            yield rpc
+            return
+        except (asyncio.IncompleteReadError, OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
+            raise DiscordRPCError("Discord no completó la solicitud RPC.") from exc
+        finally:
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=1)
+            except (OSError, TimeoutError):
+                pass
+    raise DiscordRPCError("Abre Discord de escritorio y vuelve a pedir el canal.")
+
+
+class _NoTokenRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def _request_token(client_id, **grant):
+    request = Request(
+        _TOKEN_URL, data=urlencode({"client_id": client_id, **grant}).encode(),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with build_opener(_NoTokenRedirect()).open(request, timeout=8) as response:
+            token = json.loads(response.read(64_000))
+        if not (
+            "rpc" in token["scope"].split()
+            and isinstance(token["access_token"], str) and token["access_token"]
+            and isinstance(token["refresh_token"], str) and token["refresh_token"]
+            and int(token["expires_in"]) > 0
+        ):
+            raise ValueError
+    except HTTPError as exc:
+        hint = ("Revisa el acceso RPC de la aplicación y que esté configurada como cliente público."
+                if 400 <= exc.code < 500 else "Inténtalo de nuevo cuando Discord esté disponible.")
+        raise DiscordRPCError(f"Discord rechazó la autorización OAuth2. {hint}") from None
+    except (URLError, OSError, ValueError, KeyError, AttributeError, TypeError):
+        raise DiscordRPCError("No pude obtener una autorización RPC válida de Discord.") from None
+    return {
+        "access_token": token["access_token"], "refresh_token": token["refresh_token"],
+        "expires_at": time.time() + int(token["expires_in"]),
+    }
+
+
+def _consent_code(client_id, challenge):
+    state = secrets.token_urlsafe(32)
+    result = queue.SimpleQueue()
+
+    class Callback(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(2)
+            super().setup()
+
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            params = parse_qs(url.query)
+            valid = url.path == "/callback" and params.get("state") == [state]
+            issuer = params.get("iss", ["https://discord.com"])
+            valid = valid and issuer == ["https://discord.com"]
+            if valid and result.empty():
+                result.put(params.get("code", [""])[0])
+            self.send_response(200 if valid else 400)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            message = "Vuelve a Zero para ver el resultado." if valid else "Solicitud no válida."
+            self.wfile.write(message.encode())
+
+    try:
+        server = HTTPServer(("127.0.0.1", _PORT), Callback)
+    except OSError:
+        raise DiscordRPCError("El puerto local 8766 está ocupado. Cierra el otro proceso de vinculación.") from None
+    with server:
+        server.timeout = 0.5
+        params = urlencode({
+            "client_id": client_id, "response_type": "code", "scope": "rpc",
+            "redirect_uri": _CALLBACK, "state": state, "prompt": "consent",
+            "code_challenge": challenge, "code_challenge_method": "S256",
+        })
+        if not webbrowser.open(f"https://discord.com/oauth2/authorize?{params}"):
+            raise DiscordRPCError("No pude abrir el navegador para autorizar Discord.")
+        deadline = time.monotonic() + 120
+        while result.empty() and time.monotonic() < deadline:
+            server.handle_request()
+        code = result.get_nowait() if not result.empty() else ""
+    if not code:
+        raise DiscordRPCError("La autorización de Discord fue cancelada o caducó.")
+    return code
+
+
+async def _authenticate(rpc, config):
+    if rpc.user_id != config["user_id"]:
+        raise DiscordRPCError("Discord está abierto con otra cuenta. Usa la cuenta vinculada a Zero.")
+    try:
+        granted = await rpc.command("AUTHENTICATE", {"access_token": config["access_token"]})
+    except DiscordRPCError as exc:
+        if exc.code in {4006, 4009}:
+            raise DiscordRPCError("La autorización RPC ya no es válida. Vuelve a vincular Discord.") from None
+        raise
+    if not granted or granted.get("user", {}).get("id") != config["user_id"] or "rpc" not in granted.get("scopes", []):
+        raise DiscordRPCError("Discord no confirmó la autorización de la cuenta activa.")
+
+
+async def _voice_channels(rpc):
+    guilds = (await rpc.command("GET_GUILDS"))["guilds"]
+    matches = [guild for guild in guilds if normalize(guild.get("name", "")) == "los papus"]
+    if len(matches) != 1 or not _is_id(matches[0].get("id")):
+        raise DiscordRPCError("Discord no identificó un único servidor Los Papus para la cuenta vinculada.")
+    guild_id = matches[0]["id"]
+    channels = (await rpc.command("GET_CHANNELS", {"guild_id": guild_id}))["channels"]
+    return guild_id, channels
+
+
+def _resolve_channel(channels, name):
+    matches = [channel for channel in channels
+               if channel.get("type") == 2 and normalize(channel.get("name", "")) == name]
+    if len(matches) != 1 or not _is_id(matches[0].get("id")):
+        raise DiscordRPCError(f"Discord no identificó un único canal de voz «{name.title()}» en Los Papus.")
+    return matches[0]["id"]
+
+
+async def _validate_setup(config):
+    async with _connect(config["client_id"]) as rpc:
+        config["user_id"] = rpc.user_id
+        await _authenticate(rpc, config)
+        _, channels = await _voice_channels(rpc)
+        for name in DISCORD_CHANNELS:
+            _resolve_channel(channels, name)
+
+
+def link_discord(client_id):
+    """Autoriza y valida ambos destinos sin entrar a una llamada."""
+    if not _is_id(client_id):
+        raise DiscordRPCError("Pega el Application ID numérico del portal de Discord.")
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    code = _consent_code(client_id, challenge)
+    tokens = _request_token(
+        client_id, grant_type="authorization_code", code=code,
+        code_verifier=verifier, redirect_uri=_CALLBACK,
+    )
+    config = {"client_id": client_id, **tokens}
+    asyncio.run(_validate_setup(config))
+    with _TOKEN_LOCK:
+        _save_config(config)
+
+
+async def _join(config, name, check_running):
+    async with _connect(config["client_id"]) as rpc:
+        await _authenticate(rpc, config)
+        guild_id, channels = await _voice_channels(rpc)
+        target = _resolve_channel(channels, name)
+        selected = await rpc.command("GET_SELECTED_VOICE_CHANNEL")
+        if selected:
+            if selected.get("id") == target:
+                return f"Ya estás en «{name.title()}» de Los Papus.", "verified"
+            raise DiscordRPCError("Ya estás en otra llamada de Discord. Sal de esa llamada antes de pedir este canal.")
+        check_running()
+        unverified = (
+            f"No pude confirmar la conexión a «{name.title()}» en Discord.",
+            "unverified",
+        )
+        try:
+            await rpc.command("SELECT_VOICE_CHANNEL", {
+                "channel_id": target, "timeout": 7000, "navigate": False, "force": False,
+            }, wait=9)
+        except DiscordRPCError as exc:
+            if exc.code == 5003:
+                raise DiscordRPCError("Discord indicó que ya hay otra llamada activa.") from None
+            raise
+        except (asyncio.IncompleteReadError, OSError, ValueError):
+            return unverified
+        try:
+            selected = await rpc.command("GET_SELECTED_VOICE_CHANNEL")
+        except (DiscordRPCError, asyncio.IncompleteReadError, OSError, ValueError):
+            return unverified
+        if selected and selected.get("id") == target and selected.get("guild_id", guild_id) == guild_id:
+            return f"Discord confirmó la conexión a «{name.title()}» de Los Papus.", "verified"
+        return unverified
+
+
+def join_linked_discord(name, check_running):
+    """Devuelve None si todavía no se ha vinculado una aplicación."""
+    with _TOKEN_LOCK:
+        config = _load_config()
+        if config is None:
+            return None
+        check_running()
+        if config["expires_at"] <= time.time() + 60:
+            config.update(_request_token(
+                config["client_id"], grant_type="refresh_token", refresh_token=config["refresh_token"],
+            ))
+            _save_config(config)
+    return asyncio.run(_join(config, name, check_running))

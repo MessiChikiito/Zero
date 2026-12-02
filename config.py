@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
+from typing import List
 
 
 class Settings(BaseSettings):
@@ -20,7 +21,7 @@ class Settings(BaseSettings):
 
     chat_provider: str = Field(default="ollama", validation_alias="CHAT_PROVIDER")
     chat_model: str = Field(default="qwen3:1.7b", validation_alias="CHAT_MODEL")
-    chat_max_tokens: int = Field(default=512, validation_alias="CHAT_MAX_TOKENS")
+    chat_max_tokens: int = Field(default=2048, validation_alias="CHAT_MAX_TOKENS")
     chat_temperature: float = Field(default=0.6, validation_alias="CHAT_TEMPERATURE")
 
     # ==========================================================================
@@ -28,7 +29,7 @@ class Settings(BaseSettings):
     # ==========================================================================
 
     code_provider: str = Field(default="ollama", validation_alias="CODE_PROVIDER")
-    code_model: str = Field(default="qwen3:4b", validation_alias="CODE_MODEL")
+    code_model: str = Field(default="qwen3:1.7b", validation_alias="CODE_MODEL")
     code_max_tokens: int = Field(default=2048, validation_alias="CODE_MAX_TOKENS")
     code_temperature: float = Field(default=0.2, validation_alias="CODE_TEMPERATURE")
 
@@ -36,8 +37,8 @@ class Settings(BaseSettings):
     # PERFIL REASONING
     # ==========================================================================
 
-    reasoning_provider: str = Field(default="deepseek", validation_alias="REASONING_PROVIDER")
-    reasoning_model: str = Field(default="deepseek-chat", validation_alias="REASONING_MODEL")
+    reasoning_provider: str = Field(default="ollama", validation_alias="REASONING_PROVIDER")
+    reasoning_model: str = Field(default="qwen3:1.7b", validation_alias="REASONING_MODEL")
     reasoning_max_tokens: int = Field(default=4096, validation_alias="REASONING_MAX_TOKENS")
     reasoning_temperature: float = Field(default=0.4, validation_alias="REASONING_TEMPERATURE")
 
@@ -47,7 +48,7 @@ class Settings(BaseSettings):
 
     agent_provider: str = Field(default="ollama", validation_alias="AGENT_PROVIDER")
     agent_model: str = Field(default="qwen3:1.7b", validation_alias="AGENT_MODEL")
-    agent_max_tokens: int = Field(default=256, validation_alias="AGENT_MAX_TOKENS")
+    agent_max_tokens: int = Field(default=2048, validation_alias="AGENT_MAX_TOKENS")
     agent_temperature: float = Field(default=0.1, validation_alias="AGENT_TEMPERATURE")
 
     # ==========================================================================
@@ -55,7 +56,7 @@ class Settings(BaseSettings):
     # ==========================================================================
 
     creative_provider: str = Field(default="ollama", validation_alias="CREATIVE_PROVIDER")
-    creative_model: str = Field(default="qwen3:4b", validation_alias="CREATIVE_MODEL")
+    creative_model: str = Field(default="qwen3:1.7b", validation_alias="CREATIVE_MODEL")
     creative_max_tokens: int = Field(default=2048, validation_alias="CREATIVE_MAX_TOKENS")
     creative_temperature: float = Field(default=0.9, validation_alias="CREATIVE_TEMPERATURE")
 
@@ -66,11 +67,12 @@ class Settings(BaseSettings):
     model_provider: str = Field(default="ollama", validation_alias="MODEL_PROVIDER")
     model_name: str = Field(default="qwen3:1.7b", validation_alias="MODEL_NAME")
 
-    primary_provider: str = Field(default="deepseek", validation_alias="PRIMARY_PROVIDER")
-    primary_model: str = Field(default="deepseek-chat", validation_alias="PRIMARY_MODEL")
+    primary_provider: str = Field(default="ollama", validation_alias="PRIMARY_PROVIDER")
+    primary_model: str = Field(default="qwen3:1.7b", validation_alias="PRIMARY_MODEL")
 
-    fallback_provider: str = Field(default="ollama", validation_alias="FALLBACK_PROVIDER")
-    fallback_model: str = Field(default="qwen3:1.7b", validation_alias="FALLBACK_MODEL")
+    fallback_provider: str = Field(default="deepseek", validation_alias="FALLBACK_PROVIDER")
+    fallback_model: str = Field(default="deepseek-flash", validation_alias="FALLBACK_MODEL")
+    cloud_screen_fallback: bool = Field(default=False, validation_alias="CLOUD_SCREEN_FALLBACK")
 
     # ==========================================================================
     # DEEPSEEK
@@ -82,7 +84,7 @@ class Settings(BaseSettings):
     )
 
     deepseek_model: str = Field(
-        default="deepseek-chat",
+        default="deepseek-flash",
         validation_alias="DEEPSEEK_MODEL"
     )
 
@@ -95,11 +97,14 @@ class Settings(BaseSettings):
         validation_alias="OLLAMA_BASE_URL"
     )
 
+    # Modelo local de respaldo cuando la nube (DeepSeek) no responde.
+    ollama_model: str = Field(default="qwen3:1.7b", validation_alias="OLLAMA_MODEL")
+
     # ==========================================================================
     # GENERACIÓN
     # ==========================================================================
 
-    max_tokens: int = Field(default=512, validation_alias="MAX_TOKENS")
+    max_tokens: int = Field(default=2048, validation_alias="MAX_TOKENS")
     temperature: float = Field(default=0.6, validation_alias="TEMPERATURE")
 
     # ==========================================================================
@@ -115,6 +120,42 @@ class Settings(BaseSettings):
         default=15,
         validation_alias="CONTEXT_LIMIT"
     )
+
+    # ========================================================================
+    # CONTROL LOCAL/REMOTO
+    # ========================================================================
+
+    control_api_token: str = Field(default="", validation_alias="CONTROL_API_TOKEN")
+    control_allowed_folders_raw: str = Field(
+        default="",
+        validation_alias="CONTROL_ALLOWED_FOLDERS",
+    )
+    control_allowed_apps_raw: str = Field(
+        default="notepad.exe,calc.exe,explorer.exe",
+        validation_alias="CONTROL_ALLOWED_APPS",
+    )
+    control_allowed_windows_raw: str = Field(
+        default="",
+        validation_alias="CONTROL_ALLOWED_WINDOWS",
+    )
+    control_allowed_domains_raw: str = Field(
+        default="",
+        validation_alias="CONTROL_ALLOWED_DOMAINS",
+    )
+    control_autonomy: bool = Field(default=False, validation_alias="CONTROL_AUTONOMY")
+    control_max_steps: int = Field(default=10, validation_alias="CONTROL_MAX_STEPS")
+    control_autonomy_seconds: int = Field(
+        default=240,
+        validation_alias="CONTROL_AUTONOMY_SECONDS",
+    )
+
+    # ========================================================================
+    # VISIÓN (los "ojos" del agente)
+    # ========================================================================
+
+    vision_provider: str = Field(default="ollama", validation_alias="VISION_PROVIDER")
+    vision_model: str = Field(default="qwen3-vl:2b-instruct", validation_alias="VISION_MODEL")
+    vision_max_tokens: int = Field(default=2048, validation_alias="VISION_MAX_TOKENS")
 
     # ==========================================================================
     # CONFIG Pydantic
@@ -179,6 +220,38 @@ class Settings(BaseSettings):
             profile_name,
             profiles[self.default_profile]
         )
+
+    @property
+    def control_allowed_folders(self) -> List[str]:
+        return [
+            item.strip()
+            for item in self.control_allowed_folders_raw.split(",")
+            if item.strip()
+        ]
+
+    @property
+    def control_allowed_apps(self) -> List[str]:
+        return [
+            item.strip()
+            for item in self.control_allowed_apps_raw.split(",")
+            if item.strip()
+        ]
+
+    @property
+    def control_allowed_windows(self) -> List[str]:
+        return [
+            item.strip()
+            for item in self.control_allowed_windows_raw.split(",")
+            if item.strip()
+        ]
+
+    @property
+    def control_allowed_domains(self) -> List[str]:
+        return [
+            item.strip().lower()
+            for item in self.control_allowed_domains_raw.split(",")
+            if item.strip()
+        ]
 
 
 settings = Settings()

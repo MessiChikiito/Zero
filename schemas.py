@@ -1,9 +1,10 @@
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 
 class ChatRequest(BaseModel):
+    task_id: str | None = Field(default=None, max_length=64)
     message: str = Field(..., description="El mensaje de texto continuo enviado por el usuario.")
     session_id: str = Field("default", description="Identificador unico para aislar los hilos de conversacion en SQLite.")
     mode: Optional[str] = Field(None, description="Perfil manual: chat, code, reasoning, agent, creative.")
@@ -24,15 +25,33 @@ class ChatResponse(BaseModel):
     fallback_activated: bool = False
     original_error: Optional[str] = None
 
+    response_id: int | None = None
+    task_status: Literal["verified", "unverified", "blocked", "stopped"] | None = None
+    browser: str | None = None
+    browser_fallback: str | None = None
+    verified_links: list[str] = Field(default_factory=list)
+    models_used: list[str] = Field(default_factory=list)
+
+
+class TaskFeedbackRequest(BaseModel):
+    rating: Literal["fulfilled", "partial", "failed"] | None = None
+    note: str = Field(default="", max_length=1000)
+    remember: bool = False
+
 
 class SwitchModelRequest(BaseModel):
     provider: str = Field(..., description="Nombre del proveedor a conmutar ('deepseek' u 'ollama')")
-    model: str = Field(..., description="Id del modelo de IA a activar (ej: qwen3:8b, deepseek-chat)")
+    model: str = Field(..., description="Id del modelo de IA a activar (ej: qwen3:1.7b, deepseek-flash)")
 
 
 class ToolExecutionRequest(BaseModel):
     tool_name: str = Field(..., description="Nombre exacto de la herramienta del sistema a disparar.")
     arguments: Dict[str, Any] = Field(default_factory=dict, description="Argumentos adaptados requeridos por la herramienta.")
+
+
+class ControlExecutionRequest(BaseModel):
+    tool_name: str = Field(..., description="Herramienta de control permitida.")
+    arguments: Dict[str, Any] = Field(default_factory=dict)
 
 
 class MemoryWriteRequest(BaseModel):

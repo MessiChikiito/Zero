@@ -4,3 +4,14 @@ httpx
 python-dotenv
 pydantic
 pydantic-settings
+pillow
+pyautogui
+pygetwindow
+playwright
+python-docx
+pywinauto; sys_platform == "win32"
+pywin32; sys_platform == "win32"
+numpy
+opencv-python
+sounddevice; sys_platform == "win32"
+moonshine-voice==0.1.6; sys_platform == "win32"

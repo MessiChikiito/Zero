@@ -79,26 +79,16 @@ Crea o edita tu archivo `.env` utilizando la plantilla `.env.example`:
 copy .env.example .env
 ```
 
-Configura tus preferencias de modelo:
+Zero usa Ollama por defecto. Descarga los modelos si todavía no están instalados:
 
-```env
-# Define el proveedor activo por defecto ('ollama' o 'deepseek')
-MODEL_PROVIDER=ollama
-MODEL_NAME=qwen3:8b
-
-# CONFIGURACIÓN DEL SISTEMA DE FALLBACK AUTOMÁTICO
-# Si el canal principal (ej: deepseek) experimenta timeout o errores, el router
-# conmuta inmediatamente al respaldo de Ollama local de forma invisible para el usuario.
-PRIMARY_PROVIDER=deepseek
-PRIMARY_MODEL=deepseek-chat
-
-FALLBACK_PROVIDER=ollama
-FALLBACK_MODEL=qwen3:8b
-
-# API y Endpoints
-DEEPSEEK_API_KEY=tu_verdadera_api_key_de_deepseek_aqui
-OLLAMA_BASE_URL=http://localhost:11434
+```powershell
+ollama pull qwen3:1.7b
+ollama pull qwen3-vl:2b-instruct
 ```
+
+Para usar DeepSeek Flash 4.1 como respaldo remoto de texto, configura
+`DEEPSEEK_API_KEY` en el archivo local `.env`. Para operar únicamente con
+Ollama, deja la clave vacía o configura `FALLBACK_PROVIDER=none`.
 
 ---
 
@@ -125,9 +115,494 @@ El servidor web correrá en [http://127.0.0.1:8000](http://127.0.0.1:8000).
 
 ---
 
+## 🖥️ Overlay flotante (chat + control)
+
+```bat
+zero.bat
+```
+
+Abre una ventana flotante siempre arriba que se comunica con Zero. Si el
+servidor no está corriendo, lo arranca solo (no necesitas abrir dos terminales).
+
+- **Enter** envía · **Shift+Enter** salto de línea.
+- **Ctrl+Alt+Z** oculta/muestra la ventana.
+- Cabecera: **pill CHAT/AGENT**, cámara (captura), medio círculo (transparencia),
+  ⚙ (configuración), ⋮ (menú) y ✕ (cerrar).
+- Arrastra por el encabezado para moverla y por la esquina inferior derecha para redimensionar.
+
+### Configuración (⚙)
+
+El engranaje de la cabecera (también en el popup de voz) abre una sola ventana con:
+
+- **Registro**: activa o desactiva el registro de actividad (`logs/zero_ui.log`) y
+  el de llamadas al modelo (`logs/zero_system.log`). La traza de voz («Voz [...]»)
+  se sigue guardando aunque el registro esté apagado.
+- **Ver registros…**: visor con filtro, actualización automática y limpieza de
+  cualquier `.log` de `logs/`.
+- **Frases de voz**: elige un comando (o escribe uno que Zero ya ejecute), edita
+  sus frases alternativas y guarda. Se aplican al instante, sin reiniciar.
+- **Probar una frase**: muestra qué comando ejecutaría lo que escribas.
+
+El estado inferior muestra modelo, tokens y latencia de cada respuesta.
+
+### Pruebas hechas sobre la interfaz
+
+Ejecutadas pulsando/tecleando como un usuario (no por API):
+
+| Prueba | Resultado |
+|---|---|
+| Píldora CHAT → AGENT | cambia y avisa "Modo agente: puede abrir apps…" |
+| `espera a la ventana Opera hasta 3` + Enter | respuesta en la UI · estado `atajo:wait_for_window · 0,0s` |
+| `abre https://example.com` + botón **Enviar** | `atajo:open_url_in_window · 1,2s` |
+| `busca kesto en youtube` | `atajo`, abre resultados reales |
+| `lista mis ventanas` | `deepseek-flash · 8303 tok · 4,1s` |
+| `toma una captura` (agente + visión) | `19184 tok · 8,8s`, describió el escritorio |
+| Botón cámara | abre ventana "Pantalla" con la captura del escritorio |
+| Shift+Enter | inserta salto de línea; el mensaje sale con dos líneas |
+| Ctrl+Alt+Z | oculta y vuelve a mostrar el overlay |
+| Servidor caído + enviar | punto rojo y `Error: Sin conexión con ZERO (WinError 10061)`, botón vuelve a "Enviar" |
+
+**Bug corregido:** `Ctrl+Alt+Z` no funcionaba porque `RegisterHotKey` se llamaba
+en el hilo principal y `WM_HOTKEY` se entrega a la cola de *ese* hilo, que Tk
+consume. Ahora el registro ocurre dentro del hilo que escucha.
+
+Ojo: en modo agente, un mensaje ambiguo puede entenderse como una orden. Escribir
+"linea uno / linea dos" hizo que el agente tecleara en un Bloc de notas abierto.
+Por eso el prompt ahora prohíbe escribir en documentos ambiguos ("Sin título" o
+con varias pestañas) y le pide abrir el suyo.
+
+### Modelos locales y verificación
+
+El chat de Zero usa un solo campo para conversar o pedir acciones. Puedes
+seguir una conversación, pedir «abre Terraria en Steam» o usar «lee la página»
+seguido de una URL. Las tareas activas muestran su progreso y el botón
+**Detener**. Las capturas y la última evaluación están en el menú de opciones.
+
+Los perfiles de texto usan Ollama con `qwen3:1.7b` por defecto. **DeepSeek
+Flash 4.1** (`deepseek-flash`) es el único respaldo remoto de texto. Las
+capturas se procesan en el equipo con `qwen3-vl:2b-instruct` por defecto.
+Puedes repetir la comparación visual con `python benchmark_vision.py`.
+El respaldo de capturas a la nube requiere `CLOUD_SCREEN_FALLBACK=1`.
+
+Zero prefiere Playwright para la web y Windows UI Automation para los
+controles de escritorio que la exponen. Los clics, arrastres y desplazamientos
+del agente necesitan una captura reciente de la ventana activa. Después de
+actuar, el agente debe citar una observación posterior para dar la tarea por
+verificada.
+
+`CONTROL_AUTONOMY=1` habilita las acciones del agente con las listas de
+`CONTROL_ALLOWED_*`. Solo una tarea puede operar el escritorio a la vez.
+**Ctrl+Shift+F8** cancela la espera del modelo y evita iniciar más acciones.
+Una llamada de herramienta ya en curso puede tardar en terminar.
+`/tools/execute` y `/control/execute` exigen token. Las peticiones de
+agente desde un navegador u otro equipo también lo requieren.
+
+Flujo típico para escritorio: observar → actuar → observar el resultado.
+
+
+### Base de datos de juego (PvZ2)
+
+El asistente guarda lo aprendido en dos capas consultables:
+
+- `logs/pvz_lore.db` + `logs/pvz_lore.json`: plantas (coste, recarga, vida, daño,
+  alcance, habilidad), zombis (vida, velocidad, counters), tiempos y mecánicas.
+  Cada fila marca si el dato es `referencia`, `medido` u `observado`.
+- `logs/pvz_db.json`: firmas visuales (histogramas HSV) de iconos, celdas vacías y
+  sprites, para reconocer qué hay en el césped.
+
+Herramientas para que el agente lo consulte:
+
+- `pvz_lore(topic, query)` con `topic` en `plants|zombies|timings|mechanics|observations`.
+- `pvz_knowledge()` para el resumen de plantas y la DB visual.
+
+Los hechos clave también se guardan en la memoria del asistente (`zero_memory.db`).
+
+### Datos del propio juego
+
+Gardendless guarda su estado en
+`%LOCALAPPDATA%\com.pvzge.game\EBWebView\Default\Local Storage\leveldb\`.
+De ahí se extraen sin adivinar:
+
+- `logs/pvz_catalog.json`: **205 plantas** con su id interno, medalla y progreso.
+- `logs/pvz_loadout.json`: las 8 semillas equipadas (`memoryPlantChoose`).
+
+`import_game_data()` en `tools/pvz_lore.py` los vuelca a las tablas
+`plant_catalog` y `loadout` y corrige los nombres reales de los 8 huecos.
+
+También se importan del guardado `levels` (**370** niveles con mundo, día y
+progreso; 25 de Egipto) y `zombie_catalog` (**174** variantes por mundo), además
+de las `observations` con cada resultado real de partida.
+
+Temas de `pvz_lore(topic=...)`: `plants`, `zombies`, `timings`, `mechanics`,
+`observations`, `catalog`, `loadout`, `levels`, `zombies_catalog`.
+
+### Reconocimiento visual: que funciona y que no
+
+Medido en local, **identificar especies por visión no es fiable**: 54,9 % de
+acierto con línea base 53,5 % (acertar siempre la clase mayoritaria). Los
+embeddings de `mobilenetv2-12.onnx` se parecen **0,97-0,99 entre clases
+distintas**, así que no separan plantas. Queda descartado como fuente de decisión.
+
+Lo que **sí** funciona es el detector binario vacío/ocupado, entrenado con los
+pares `cell-*-before.png` / `cell-*-after.png` que deja cada plantación real
+(véase `tools/pvz_cells.py`). Esa es la verdad limpia: el log no registra muertes
+ni zombies, y por eso el 72 % de las celdas que marcaba "ocupadas" estaban vacías.
+
+`pvz_teach` (DeepSeek como maestro) se conserva como utilidad, pero **no forma
+parte del pipeline de decisión ni del entrenamiento**.
+
+### Separación de zonas: cartas vs campo
+
+`tools/vision_play.py` declara dos zonas disjuntas y valida que lo sean:
+
+| Zona | Rango relativo | Uso |
+|---|---|---|
+| Cartas | x 0.355-0.700, y 0.010-0.235 | pulsar para elegir semilla |
+| Campo | x 0.360-0.895, y 0.245-0.910 | plantar y medir textura de celda |
+
+Entre ambas queda una franja muerta de **0.010** por la que no pasa ningún clic.
+`layout_report()` comprueba que las 8 cartas caen en su zona y las 45 celdas en la
+suya; `VisionPlayer` aborta al arrancar si la geometría es inválida y registra
+cualquier clic bloqueado. Herramienta: `pvz_zonas()`.
+
+### Estado exacto del juego por DevTools (sin visión)
+
+`tools/pvz_devtools.py` lee el estado real del juego: soles, planta de cada celda
+y zombies. Sin OCR y sin adivinar.
+
+- El `--remote-debugging-port` pasado al `.exe` **no** se propaga a WebView2; hay
+  que usar `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
+- Motor Tauri + Cocos Creator; escena de partida `inGameScene`.
+- Tablero: `Canvas/LawnCommon/squaresLower/Row<R>/Square<RC>`; la planta cuelga de
+  `PlantPoint`. Los soles están en el rótulo `SunCount`.
+
+Herramienta: `pvz_devtools(accion="state")`. Si DevTools no está abierto, el bot
+sigue funcionando con el mapa de creencias y el detector binario.
+
+### Entrenamiento local (sin API)
+
+`pvz_cells` entrena una **regresión logística en numpy puro** (sin sklearn ni
+onnxruntime) con las características textura, bordes, saturación y verde, y se
+**reentrena automáticamente al terminar cada partida**. Medición actual: 33 pares,
+**95,5 %** dejando un par fuera. Cada sesión añade pares y mejora el modelo.
+
+`pvz_sessions()`/`VisionPlayer` guardan además los cooldowns reales por slot y
+cada partida queda registrada en `logs/pvz_episodes.db` (`pvz_episodes()`).
+
+`pvz_autotrain()` sigue disponible para el detector binario desde el log, pero su
+reporte incluye ahora la línea base y una advertencia: esas etiquetas **no** sirven
+para identificar especies.
+
+| Hueco | id | Nombre | Coste |
+|---|---|---|---|
+| 1 | sunshroom | Sun-shroom | 25 |
+| 2 | imitater | Imitater (copia otra planta) | 25 |
+| 3 | cherry_bomb | Cherry Bomb | 150 |
+| 4 | icebloom | Ice Bloom | 200 |
+| 5 | ghostpepper | Ghost Pepper | 75 |
+| 6 | megagatling | Mega Gatling | 450 |
+| 7 | cactus | Cactus (todo el carril) | 175 |
+| 8 | powerlily | Power Lily | 175 |
+
 ## 🛠️ Interacciones de la API y Endpoints Clave
 
 Zero expone endpoints optimizados para conmutación dinámica y salud global:
+
+### Control seguro del PC
+
+Zero incluye una superficie de control separada bajo `/control`. Está protegida
+por `Authorization: Bearer <CONTROL_API_TOKEN>` y escucha localmente por defecto.
+Para habilitarla de forma remota, configura `HOST` a una interfaz concreta y usa
+un token largo; expón el servicio únicamente detrás de HTTPS/VPN o un proxy
+autenticado.
+
+Configura `CONTROL_ALLOWED_FOLDERS`, `CONTROL_ALLOWED_APPS`,
+`CONTROL_ALLOWED_WINDOWS` y `CONTROL_ALLOWED_DOMAINS` en `.env`.
+
+### Cómo pedirle a Zero que lo haga
+
+**Por API (lo más fiable).** Todos los endpoints requieren el token:
+
+```powershell
+$token = (Invoke-RestMethod http://127.0.0.1:8000/control/bootstrap-token).token
+$h = @{ Authorization = "Bearer $token" }
+
+function Control($tool, $args) {
+  @{ tool_name = $tool; arguments = $args } | ConvertTo-Json -Depth 6 |
+    Invoke-RestMethod http://127.0.0.1:8000/control/execute -Method Post `
+      -Headers $h -ContentType 'application/json'
+}
+
+Control 'capture_screen' @{}
+Control 'list_windows' @{}
+Control 'open_allowed_app' @{ app = 'notepad.exe' }
+Control 'focus_window' @{ title_contains = 'Notepad' }
+Control 'move_window' @{ title_contains = 'Notepad'; x = 100; y = 100; width = 900; height = 600 }
+Control 'type_text' @{ text = 'hola'; window_title_contains = 'Notepad'; confirmed = $true }
+Control 'browser_navigate' @{ url = 'https://example.com' }
+Control 'browser_click' @{ text = 'More information'; confirmed = $true }
+Control 'browser_read' @{ max_chars = 2000 }
+Control 'browser_close' @{}
+```
+
+**Por chat en lenguaje natural.** Usa `mode: "agent"` y nombra la herramienta:
+
+```powershell
+curl -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" `
+  -d '{\"message\":\"Usa capture_screen para ver mi pantalla\",\"mode\":\"agent\"}'
+```
+
+Zero reconoce además atajos en español: `captura`/`pantallazo`,
+`lista las ventanas`, `abre youtube`, `abre la calculadora`, `abre el explorador`.
+
+### Acciones que exigen `confirmed: true`
+
+`write_allowed_file`, `close_window`, `dismiss_dialog`, `click`, `drag`,
+`type_text`, `press_hotkey`, `browser_click` y `browser_type`. Sin ese campo
+devuelven error y no ejecutan nada.
+
+### Herramientas de interacción y sus detalles
+
+| Herramienta | Detalle que importa |
+|---|---|
+| `type_text` | Enfoca la ventana destino por sí misma. `replace_all=true` selecciona todo y pega de forma atómica (evita texto duplicado). Usa el portapapeles para no perder caracteres con Unicode. En apps web hay que pasar `click_x`/`click_y` del campo: activar la ventana no devuelve el cursor al input. |
+| `open_url_in_window` | Navega en una pestaña nueva de un navegador ya abierto (conserva la sesión). Verifica que la pestaña existe antes de pegar, así la URL nunca acaba escrita en la página. |
+| `read_window_text` | Copia (Ctrl+A/Ctrl+C) el texto de una ventana ya abierta y lo devuelve. Es la vía para leer páginas con la sesión real del usuario. |
+| `send_instagram_dm` | Envía un DM: abre el hilo, escribe, **verifica el texto leyendo el campo** y solo entonces pulsa Enter. |
+| `send_whatsapp_message` | Igual que el anterior, para WhatsApp Web, abriendo `send?phone=<numero>&text=<texto>`. |
+| `open_steam_game` | Lanza un juego instalado con `steam://rungameid/<app_id>`. |
+| `wallpaper_engine` | `set` / `status` / `pause` / `play` sobre Wallpaper Engine vía su CLI (`-control`). |
+| `drag` | Arrastrar con el botón izquierdo entre dos puntos. |
+| `wait` | Pausa de 0.1 a 30 s para dejar asentar la interfaz. |
+| `wait_for_window` | Sondea los títulos hasta que aparece el que buscas y **retorna en cuanto ocurre**. Sustituye a los `wait` fijos. |
+| `save_anchor` | Guarda un punto de la pantalla con nombre (`whatsapp.composer`). Si indicas `window`, guarda además la posición **relativa** a esa ventana, así sigue siendo válida aunque la muevas o la redimensiones. |
+| `click_anchor` | Pulsa un ancla guardada. Enfoca su ventana, **comprueba el título en primer plano** y aborta sin clicar si no coincide. |
+| `list_anchors` | Lista las anclas memorizadas (`logs/screen_anchors.json`). |
+| `focus_window` | Usa `AttachThreadInput` + truco de `Alt`, así que funciona aunque otra app tenga el foco. |
+| `dismiss_dialog` | Cierra el diálogo modal con Escape. Solo se cierran diálogos del proceso destino. |
+
+`type_text` resuelve el destino contra `CONTROL_ALLOWED_WINDOWS`: si el modelo
+pasa el título del documento ("Sin título") en vez del nombre de la app, se
+traduce a la ventana permitida abierta. Nunca escribe fuera de la allowlist.
+
+### Rendimiento: anclas de coordenadas y esperas por condición
+
+Repetir una tarea no debería costar una captura de pantalla y una vuelta de
+razonamiento por paso. Para eso existe el **caché de anclas**:
+
+- `save_anchor(name, x, y, window)` guarda el punto y su posición relativa a la
+  ventana (`rx`, `ry`), de modo que si mueves o redimensionas la ventana el clic
+  sigue cayendo donde toca.
+- `click_anchor(name)` enfoca la ventana, verifica que el título en primer plano
+  es el esperado y solo entonces pulsa. Si el foco está en otra ventana, aborta:
+  nunca clica a ciegas.
+- `send_whatsapp_message` e `send_instagram_dm` guardan su compositor
+  automáticamente como `whatsapp.composer` / `instagram.composer`.
+- Las esperas fijas se sustituyeron por sondeos: `wait_for_window` y el
+  `open_url_in_window` que espera a que la pestaña nueva esté lista en vez de
+  dormir 1,2 s + 1,5 s.
+
+Medido en este equipo (misma tarea, antes → después):
+
+| Tarea | Antes | Después |
+|---|---|---|
+| Abrir una pestaña en Opera (extremo a extremo) | 6,8 s | 5,2 s |
+| Tokens de prompt por tarea de 1 paso | 26.972 | 6.513 |
+| Guardar + listar anclas (3 pasos) | 7,8 s / 36.600 tok | 5,1 s / 10.603 tok |
+
+El ahorro de tokens viene de que el prompt ya listaba las 69 herramientas en
+texto **y además** se enviaban sus 69 esquemas JSON en cada paso. Ahora solo se
+envía el listado, que es lo que el bucle sabe interpretar.
+
+### Atajos deterministas: acciones predefinidas en menos de 4 segundos
+
+Los encargos claros no pasan por el modelo: `core/fast_actions.py` los reconoce
+y lanza la herramienta directamente. Respuesta medida con el asistente
+(`POST /chat`, modo agente) en este equipo:
+
+| Encargo | Tiempo | Vía |
+|---|---|---|
+| `espera a la ventana Opera hasta 5` | 0,03 s | atajo |
+| `abre el bloc de notas` | 0,09 s | atajo |
+| `haz clic en el ancla whatsapp.composer` | 0,40 s | atajo |
+| `busca anime de romance en crunchyroll` | 1,24 s | atajo |
+| `abre https://example.com` | 1,28 s | atajo |
+| `lee la ventana de Opera` | 1,52 s | atajo |
+| `abre youtube y busca kesto` | 1,56 s | atajo |
+| `abre https://example.net y dime el título` | 1,58 s | atajo |
+| `abre discord` | 1,70 s | atajo |
+| `busca recetas de pasta` | 1,90 s | atajo |
+| `manda un mensaje de whatsapp a <num>: <texto>` | 2,19 s | atajo |
+| `pon el fondo 1100958524` | 3,08 s | atajo |
+| `manda un dm de instagram a <url>: <texto>` | 3,80 s | atajo |
+| `recomiendame un anime de romance y dime por qué` | 5,65 s | agente (LLM) |
+
+Atajos disponibles (consulta la lista viva en `GET /control/shortcuts`):
+
+- `abre <url>` · `abre <url> en una ventana nueva` · `abre <url> y dime el título`
+  (todas abren en el Opera real del usuario; el título se lee por HTTP, sin captchas)
+- `busca <texto>` · `abre <sitio> y busca <texto>` · `busca <texto> en <sitio>`
+  (google, wikipedia, youtube, mercadolibre, steam, amazon, netflix, crunchyroll,
+  duckduckgo, bing, opera)
+- `manda un mensaje de whatsapp a <numero>: <texto>`
+- `manda un dm de instagram a <url-del-hilo>: <texto>`
+- `lee la ventana de <titulo>` · `espera a la ventana <titulo> hasta <segundos>`
+- `haz clic en el ancla <nombre>` · `pon el fondo <id>`
+- `abre <aplicacion>` para cualquier programa instalado (menú Inicio, App Paths,
+  Microsoft Store o Steam), no solo la allowlist: `abre discord`, `abre steam`
+- `abre <favorito>` abre el marcador de tu barra de favoritos en el Opera que ya
+  tienes abierto (misma ventana, mismas cookies). Se leen los favoritos de Opera
+  GX/Opera, Chrome, Edge y Brave.
+- `abre descargas` · `abre la carpeta de documentos` · `abre capturas` abre la
+  carpeta en el Explorador (alias: descargas, documentos, escritorio, imágenes,
+  música, vídeos, capturas, OneDrive, papelera; y `abre la carpeta <nombre>`
+  busca entre las carpetas de tu usuario).
+
+Qué se puede abrir y qué no:
+
+| Categoría | Se abre | No se abre |
+|---|---|---|
+| Programas | Todo lo que aparezca en Inicio, `Get-StartApps`, App Paths, Steam o Epic, más los `.exe` de `Program Files` y `%LOCALAPPDATA%\Programs` | Apps que no estén instaladas, las que pidan administrador/UAC, o nombres ambiguos (pide el nombre exacto) |
+| Juegos | Los instalados en Steam y Epic, por su nombre | Juegos de otras tiendas sin entrada en Inicio |
+| Páginas | URLs http(s), sitios conocidos y todos tus favoritos | `chrome://`, `opera://`, `file://` y esquemas internos; contenido tras login sin sesión |
+| Carpetas | Alias en español, rutas existentes y `carpeta <nombre>` | Unidades de red caídas o rutas sin permisos |
+
+Si el encargo lleva dos tareas ("y luego", "también", "recomienda", "explica"…)
+se envía al agente, que razona por pasos. Un atajo que falla tampoco bloquea:
+cae al bucle normal para que lo corrija. Los atajos solo se aplican con
+`CONTROL_AUTONOMY=true`; sin autonomía todo pasa por el agente.
+
+### Límites y comportamiento al agotar pasos
+
+`CONTROL_MAX_STEPS` (por defecto 16) y `CONTROL_AUTONOMY_SECONDS` acotan la
+ejecución. Al llegar al límite, Zero hace una última llamada sin herramientas
+para resumir qué hizo y qué falta, en vez de cortar en seco.
+
+### Captchas y sitios que bloquean
+
+El navegador controlado (`browser_*`) usa ahora un **perfil persistente** en
+`logs/.browser-profile`, oculta `navigator.webdriver` y usa una user-agent real,
+así que evita la mayoría de detecciones. Aun así, MercadoLibre llegó a pedir
+login desde un perfil sin cookies.
+
+Para sitios con sesión o con captcha, la vía fiable es el navegador del usuario:
+
+1. `open_url_in_window(url, "Opera")` — abre la página en una pestaña nueva con
+   las cookies reales.
+2. `wait` unos segundos.
+3. `read_window_text("Opera", max_chars=12000)` — devuelve el texto de la página.
+
+Probado con MercadoLibre: por el navegador controlado salió reCAPTCHA/login; por
+Opera, el listado completo con precios.
+
+Resultados medidos con la vía de Opera:
+
+| Sitio | Resultado |
+|---|---|
+| MercadoLibre (listado) | ✅ sin captcha, 37 000 caracteres de resultados |
+| Steam Store (búsqueda) | ✅ precios en COP correctos |
+| Amazon (búsqueda) | ✅ 28 444 caracteres, precios en COP, sin captcha |
+
+`read_window_text` tiene `max_chars=12000` por defecto; los listados largos
+necesitan 12000-15000 para incluir los primeros productos.
+
+### Problemas conocidos del entorno
+
+- **`localhost` vs `127.0.0.1`:** en Windows `localhost` puede resolver a IPv6 y
+  llegar a otra instancia de Ollama sin los modelos. El provider ya fuerza
+  `127.0.0.1`, y se recomienda ponerlo así en `OLLAMA_BASE_URL`.
+- **Notepad de Windows 11 restaura pestañas** con el contenido de la sesión
+  anterior. Si quedan pestañas con texto viejo, el agente puede escribir en la
+  equivocada. Cierra esas pestañas antes de automatizar.
+- **Apps que roban el foco** (algunas utilidades flotantes, o el propio VS Code)
+  hacen fallar los clics de `pygetwindow`. `focus_window`/`force_foreground`
+  usan `AttachThreadInput` más el truco de pulsar `Alt`, y `type_text` reintenta.
+- **`Ctrl+L` no enfoca la barra de direcciones** de forma fiable por entrada
+  sintética, y lo que se pega acaba en la página (una vez se envió una URL como
+  mensaje en un chat). Para navegar usa `open_url_in_window`, que abre pestaña
+  nueva y verifica antes de pegar.
+- Un diálogo modal abierto bloquea el teclado de su app aunque el foco diga otra
+  cosa; usa `dismiss_dialog`.
+- **Los títulos de las pestañas cambian mientras cargan** (primero la URL, luego
+  el título real). Resolver el título y usarlo después falla en esa ventana de
+  tiempo; `_prepare_focus` ahora vuelve a resolver si la ventana ya no coincide.
+- **Este equipo tiene dos monitores**: principal 1920×1080 en (0,0) y un
+  secundario de 1536×864 a la izquierda (coordenadas x negativas). Las capturas
+  cubren solo el principal, así que `look_at_screen` no ve las ventanas del
+  monitor izquierdo y sus coordenadas no sirven ahí. Las anclas sí funcionan
+  (guardan `rx`/`ry` y se recalculan con el rectángulo real de la ventana).
+
+### Navegador controlado
+
+Todo lo que el usuario pide abrir o buscar usa **su Opera real**: `open_in_opera`
+lanza `opera.exe` con la URL (mismo perfil, mismas cookies, sin captchas) y
+`search_in_opera` hace lo mismo con la búsqueda y devuelve además los resultados
+encontrados. `open_url` y `open_browser_url` también delegan en Opera.
+
+`browser_*` sigue existiendo, pero es una instancia de Playwright **automatizada
+y aislada** con su propio perfil: no comparte sesión con el usuario y Google la
+detecta como bot (`/sorry`, que se marca como `search_blocked`). El agente solo
+la usa cuando necesita leer o interactuar con la página por sí mismo.
+
+`ZERO_OPERA_PATH` permite indicar una instalación no estándar; si no se define,
+se busca el Opera GX (o Opera normal) más reciente en `%LOCALAPPDATA%` y en
+`Program Files`.
+
+```bash
+pip install playwright
+python -m playwright install chromium
+```
+
+En el chat, **Calificar tarea** permite guardar o editar el resultado y una
+nota. **Recordar corrección** permite reutilizar esa nota en tareas
+relacionadas. Las correcciones se guardan localmente en SQLite. Puedes volver
+a la última evaluación desde el menú **Opciones**, incluso tras reiniciar Zero.
+
+Las herramientas de teclado y ratón necesitan `pyautogui` y una allowlist en
+`CONTROL_ALLOWED_WINDOWS`; sin ella, la entrada queda bloqueada a propósito.
+
+### Verificar que todo funciona
+
+En el chat, prueba «busca tres kits de RAM DDR5 de 32 GB en Amazon y
+Mercado Libre, compáralos y abre el más barato». «¿Cuál era el segundo?»
+consulta el orden guardado. «Abre el segundo» abre esa ficha en otra
+pestaña. Si una tienda queda pendiente, resuelve el bloqueo en Opera GX
+y escribe «continúa» para retomar la tarea desde esa conversación.
+
+La comparación admite kits DDR5 con capacidad total explícita. Los resultados
+se agrupan por moneda y el criterio de orden se muestra en cada grupo.
+Si falta información de envío, Zero compara los precios de los productos.
+La latencia se puede consultar en **Detalles** y el resultado se puede
+registrar con **Calificar**.
+
+Prueba de aceptación del 12 de noviembre de 2026 en Windows:
+
+| Flujo | Resultado | Tiempo observado |
+| --- | --- | ---: |
+| Comparación con tiendas reales | Amazon devolvió kits. Mercado Libre quedó pendiente. | 11,8 s |
+| Recuperación con tiendas controladas | Cerró la pestaña de Mercado Libre, retomó solo esa tienda y abrió la ficha más barata. | 2,0 s al retomar |
+| Referencia al segundo resultado | Recuperó el mismo enlace después de reiniciar el backend. | 0,02 s desde el chat |
+| Conversación con seguimiento | Ollama recordó el nombre dado en el turno anterior. | 1,2 s en el seguimiento |
+| Lectura de una página | Devolvió el contenido y su fuente desde el chat. | 0,68 s |
+| Apertura de Terraria y Calculadora | Confirmó ambas ventanas desde el chat. | 5,89 s y 0,74 s |
+
+La base de uso consultada todavía no tenía calificaciones. La comparación
+de fallos recurrentes requiere tareas calificadas.
+
+```bash
+python -m unittest test_shopping test_agent_runtime test_fast_actions
+python test_control_tools.py
+# incluye Playwright (abre una ventana real)
+set CONTROL_TEST_BROWSER=1 && python test_control_tools.py
+```
+
+La superficie de control no permite comandos de shell arbitrarios. Las acciones
+de escritura requieren confirmación explícita y las rutas se validan contra la
+allowlist.
+
+En desarrollo local, `GET /control/bootstrap-token` devuelve el token generado
+automáticamente. Ese endpoint se rechaza fuera del propio equipo; en cualquier
+despliegue remoto configura siempre `CONTROL_API_TOKEN`.
 
 ### 1. Obtener Estado de Red y Disponibilidad (`GET /health`)
 Determina la salud física de la red, veracidad de tu API Key remota y el estado del demonio local de Ollama:
@@ -176,11 +651,9 @@ No importa si conmutas en medio de una charla de **DeepSeek para razonar código
 
 Todo suceso de latencia de red, volumen de tokens e incidencias de conmutación de fallback se registra detalladamente bajo la carpeta `logs/zero_system.log`.
 
-**Ejemplo de flujo de fallback automático transparente:**
-1. Un cliente envía un chat a Zero configurado en DeepSeek.
-2. La API en la nube de DeepSeek devuelve un error `429 (Límite excedido)` o `401 (Saldo agotado)`.
-3. El `ModelRouter` atrapa la excepción, escribe el suceso de error en los logs y delega de manera inmediata e imperceptible el prompt a Ollama local con `qwen3:8b`.
-4. El usuario obtiene una respuesta en tiempo récord bajo contingencia sin experimentar caídas.
+Si una petición local falla y se configuró el respaldo, Zero intenta
+`deepseek-flash`. La respuesta indica el modelo usado y si se activó el
+respaldo. Las capturas permanecen locales con la configuración de ejemplo.
 
 # 🚧 Hoja de Ruta Recomendada para ZERO
 
@@ -319,3 +792,87 @@ Si ya funcionan:
 Entonces ZERO se encuentra aproximadamente en un 35–40% de la arquitectura prevista.
 
 La siguiente gran meta es implementar herramientas y tool calling.
+
+### Comandos de voz en Zero Chat
+
+Di «Hola», «Oye Zero» o «Hola Zero», espera el aviso de escucha y da la orden en los siguientes cinco segundos.
+Por ejemplo, «Abre la calculadora», «Abre el bloc de notas», «Abre pintura» o
+«Juega a Minecraft». Puedes abrir aplicaciones y juegos compatibles, sitios web,
+favoritos de Opera y carpetas conocidas. «Abre YouTube en Opera» elige el navegador.
+
+Moonshine Tiny Streaming reconoce el audio en español, localmente y en CPU.
+La activación acepta «Hola», «Oye Zero» o «Hola Zero». Tu perfil puede confirmar
+variantes cortas como «hoy cero». Las órdenes deben coincidir con una acción
+o un destino conocido. Si un nombre falla, prueba un alias como «crome».
+
+En Los Papus, di «Abre Discord y conéctate a la llamada en Juegos» o «Abre Discord
+y conéctate a la llamada en Hablar». Si omites el canal, Zero pregunta «¿Juegos o
+Hablar?» con un sonido. Responde con el nombre después del tono, sin repetir
+«Oye Zero». «Discord» es el atajo corto. También puedes escribir
+la orden en el chat.
+
+### Discord en segundo plano
+
+Vincula Zero una sola vez usando una aplicación del [portal de Discord](https://discord.com/developers/applications)
+con acceso RPC. Para una aplicación en desarrollo, tu cuenta debe estar en la
+lista de testers. En OAuth2, activa **Public Client** y registra como redirect
+`http://127.0.0.1:8766/callback`.
+
+Con Discord de escritorio abierto, usa **Configuración → Vincular Discord…**
+en la pestaña **General** de Zero, pega el **Application ID** y autoriza en el navegador con la misma
+cuenta de Discord. Zero detecta los canales de voz **Juegos** y **Hablar** en
+**Los Papus**. El vínculo se guarda cifrado con la cuenta de Windows. Si el
+acceso deja de ser válido, repite la vinculación. Puedes revocarlo desde
+**Aplicaciones autorizadas** en Discord.
+
+Después, di «Discord» y elige el canal. Zero envía la orden al cliente de
+escritorio sin navegar a Discord y verifica el canal conectado. Si ya estás
+en otra llamada, sal de ella antes de pedir el otro canal.
+
+La rutina visual funciona también sin vincular Discord. Zero abre Discord de
+escritorio si hace falta, trae su ventana al frente y ejecuta el TAS si están
+guardados los puntos del servidor y del canal. La búsqueda visual sirve como
+respaldo y verifica el canal y el servidor visibles antes de hacer clic.
+Si Windows mantiene otra ventana en primer plano, Zero avisa y espera hasta
+12 segundos. Cambia a Discord con Alt+Tab y Zero continúa la misma orden.
+
+Para adaptar la activación a tu voz, abre **Calibrar voz** en el menú del chat
+o ejecuta `zero.bat --calibrate`. Presiona **Grabar muestra** y espera a que
+aparezca «Ahora di “Oye Zero”». Guarda al menos dos muestras en tonos cómodos.
+Zero conserva hasta ocho firmas locales en `%LOCALAPPDATA%/Zero/wake-profile-v1.npy`
+(menos de 6 KB). Las grabaciones se procesan en memoria y se descartan.
+
+Órdenes predefinidas de voz, después de «Hola Zero» u «Oye Zero»:
+
+- «Únete a la llamada» o «Métete a la llamada». Zero pregunta si quieres Juegos o Hablar.
+  Puedes añadir «en Juegos» o «en Hablar» para elegir en la misma orden.
+- «Abre una herramienta». Elige Calculadora, Bloc de notas o Paint.
+- «Abre un sitio». Elige YouTube, Netflix o Wikipedia.
+- «Abre un navegador». Elige Chrome u Opera.
+- «¿Qué hora es?» y «¿Qué día es hoy?». Zero muestra la respuesta en el popup.
+
+Las preguntas de elección suenan y esperan una respuesta durante ocho segundos de voz,
+sin repetir la frase de activación.
+
+### Secuencias TAS
+
+Abre **Secuencias TAS…** desde el menú del chat o ejecuta `zero.bat --tas`.
+Captura la ventana de destino y añade clics, teclas o esperas. Para marcar un
+clic, activa esa ventana y deja el puntero sobre el control durante la captura.
+Puedes editar y reordenar los pasos, guardar la secuencia y ejecutar solo el paso
+seleccionado con **Probar paso**.
+
+En **Asignar voz…**, añade tus frases y comprueba qué acción activarán antes de
+guardarlas. También puedes escribir `ejecuta tas <nombre>` en el chat. Al ejecutar,
+Zero intenta traer al frente la ventana guardada. Si Windows impide la activación,
+Zero espera hasta 12 segundos a que la actives. Si se pierde el foco o el clic ya
+no coincide con el control capturado, la secuencia se detiene.
+Las ventanas capturadas pueden cambiar de título mientras siguen abiertas.
+Para una secuencia antigua, vuelve a capturar la ventana una vez para habilitarlo.
+Pulsa **F8** para interrumpirla.
+
+**TAS de Discord.** El editor específico para Discord sigue disponible desde
+**TAS de Discord…** en el menú del chat. Marca el icono de Los Papus y los nombres de Juegos y Hablar con
+el cursor. Los puntos guardados se usan al elegir esos canales por voz.
+Puedes verificar el punto de cada canal sin hacer clic. Si un canal cambia
+de posición y el punto deja de coincidir, vuelve a marcarlo.
