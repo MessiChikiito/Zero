@@ -59,10 +59,15 @@ def _valid_app(window):
     )
 
 
-def _validate_step(step):
+def validate_step(step):
     kind = step["kind"]
     if kind == "key":
         return {"kind": kind, "keys": validate_keys(step["keys"])}
+    if kind == "text":
+        text = step["text"]
+        if not isinstance(text, str) or not text.strip() or len(text) > 500 or not text.isprintable():
+            raise ValueError("Escribe entre 1 y 500 caracteres en una sola línea.")
+        return {"kind": kind, "text": text}
     if kind == "wait":
         seconds = float(step["seconds"])
         if not math.isfinite(seconds) or not 0.05 <= seconds <= 15:
@@ -91,7 +96,7 @@ def _validate_sequence(sequence):
         raise ValueError("Captura primero la ventana de destino.")
     if not isinstance(raw, list) or not 1 <= len(raw) <= 30:
         raise ValueError("Añade entre 1 y 30 pasos.")
-    steps = [_validate_step(step) for step in raw]
+    steps = [validate_step(step) for step in raw]
     if sum(step.get("seconds", 0) for step in steps) > 120:
         raise ValueError("Las esperas de una secuencia pueden durar hasta 120 segundos en total.")
     return {"name": name, "window": window, "steps": steps}
@@ -254,7 +259,7 @@ def _find_target_window(target, active, title):
     return matches[0] if len(matches) == 1 else None
 
 
-def capture_click(target):
+def capture_click(target, relative=None):
     import win32gui
 
     with physical_pixels():
@@ -262,9 +267,11 @@ def capture_click(target):
         live = _live_target_handle(target)
         if not (handle == live if live is not None else _same_window(handle, title, target)):
             raise ValueError("Activa primero la ventana que capturaste.")
-        return {"kind": "click", "point": capture_point(
-            handle, bounds, *win32gui.GetCursorPos(), application="la aplicación",
-        )}
+        if relative is None:
+            x, y = win32gui.GetCursorPos()
+        else:
+            x, y = bounds[0] + relative[0], bounds[1] + relative[1]
+        return {"kind": "click", "point": capture_point(handle, bounds, x, y, application="la aplicación")}
 
 
 class _Keys:
@@ -355,6 +362,13 @@ def replay(sequence, step=None, *, progress=None):
                         time.sleep(min(0.05, max(0, until - time.monotonic())))
                 elif action["kind"] == "key":
                     keys.press(action["keys"], check_window)
+                elif action["kind"] == "text":
+                    from pywinauto.keyboard import KeyAction
+
+                    units = action["text"].encode("utf-16-le")
+                    for offset in range(0, len(units), 2):
+                        check_window()
+                        KeyAction(chr(int.from_bytes(units[offset:offset + 2], "little"))).run()
                 else:
                     left, top, right, bottom = bounds
                     point = action["point"]

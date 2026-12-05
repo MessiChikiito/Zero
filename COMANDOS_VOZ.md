@@ -1,6 +1,7 @@
 # Comandos de voz de Zero
 
-Di **«Hola Zero»** u **«Oye Zero»**, espera el aviso y da la orden.
+Di la frase grabada para **«Oye Zero»**, espera el aviso y da la orden.
+El patrón acústico y la transcripción de la frase se comprueban antes de activar Zero.
 El popup muestra **«Pídeme algo»** tras cinco segundos sin una orden. Si pasan
 otros cinco segundos sin una orden válida, se cierra. También puedes decir
 **«cerrar»** o pulsar la **X**. Una orden válida reinicia la espera.
@@ -10,13 +11,16 @@ otros cinco segundos sin una orden válida, se cierra. También puedes decir
 | Di | Qué sucede |
 | --- | --- |
 | «Abre Discord» | Abre Discord de escritorio. |
-| «Discord», «Llamada de Discord», «Únete a la llamada» o «Métete a la llamada» | Pregunta «¿Juegos o Hablar?». Responde con el canal. |
+| «Discord», «Llamada disco», «Llamada de Discord», «Únete a la llamada» o «Métete a la llamada» | Pregunta «¿Juegos o Hablar?». Responde con el canal. |
 | «Llamada de Discord en Juegos» o «Métete a la llamada en Hablar» | Selecciona ese canal de Los Papus. |
 | «Abre una herramienta» | Pregunta por Calculadora, Bloc de notas o Paint. |
 | «Abre un navegador» | Pregunta por Chrome u Opera. |
 | «Abre un sitio» | Pregunta por YouTube, Netflix o Wikipedia. |
 | «¿Qué hora es?» o «Dime la hora» | Muestra la hora local. |
 | «¿Qué día es hoy?» o «¿Cuál es la fecha?» | Muestra la fecha local. |
+| «Explota» | Colapsa un núcleo estelar en el centro del monitor, lanza una onda de plasma y hace temblar brevemente la imagen. |
+| «Pon música» | Abre el Reproductor lateral de Opera y reproduce la primera canción de Inicio en YouTube Music. |
+| «Abre Netflix» o «Abre Netflix con el perfil Messi» | Abre Netflix en Opera y selecciona el perfil Messi. |
 | «Cerrar», «Cierra» o «Cierra el popup» | Cierra el popup de voz. |
 
 Para usar Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README.
@@ -91,6 +95,29 @@ muestra la transcripción de Moonshine y la decisión.
 Si un comando falla, anota la frase que dijiste y lo que transcribió Moonshine.
 «Abre blog de notas» y «Llamada de disco» son variantes observadas que ya se
 asocian a «Abre Bloc de notas» y «Llamada de Discord», respectivamente.
+
+## Enseñar a Zero órdenes por el audio
+
+En **Configuración → Calibración de voz**, pulsa **Abrir calibración** y
+selecciona el perfil que quieres ver. Para crear otro,
+pulsa **Añadir orden**, elige una del catálogo o escribe una orden que Zero
+entienda. Pulsa **Grabar muestra** tres veces y di la misma frase corta en
+cada toma. Por ejemplo, puedes asociar «pon música» a «abre Spotify».
+Para «Explota», el perfil ya aparece en **Zero → Explota**.
+Para las órdenes de Opera, graba las muestras en **Opera → Pon música** y **Opera → Abrir Netflix · Messi**.
+
+**Probar reconocimiento** comprueba el audio del perfil seleccionado sin
+ejecutar la orden. En **Muestras guardadas** puedes elegir una toma o el
+promedio. Para quitar una toma, selecciónala y pulsa **Eliminar toma**. Para
+quitar todas las de una orden, usa **Más → Borrar muestras**. Zero conserva
+localmente las características acústicas de las muestras.
+
+Para usar una frase entrenada, di «Oye Zero», espera la ventana de escucha
+y luego di la frase. En modo acústico, una frase sin coincidencia clara no
+ejecuta ninguna orden. Para habilitar la transcripción como respaldo,
+desactiva **Usar solo reconocimiento acústico** en Configuración.
+
+Para **«llamada disco»**, entrena también **Juegos** y **Hablar** como acciones hijas si quieres contestar por voz. En **Añadir orden → Acción padre**, selecciona **Llamada disco** para ver sus opciones.
 
 ## Variantes de la prueba del catálogo
 

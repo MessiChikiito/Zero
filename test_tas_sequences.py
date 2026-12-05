@@ -124,6 +124,22 @@ class TASReplayTests(unittest.TestCase):
         self.assertEqual(pyautogui.keyDown.call_args_list, [call("ctrl", _pause=False), call("s", _pause=False)])
         self.assertEqual(pyautogui.platformModule._keyUp.call_args_list, [call("s"), call("ctrl")])
 
+    def test_text_step_injects_literal_unicode_without_parsing_shortcuts(self):
+        text = "Á+😀"
+        step = tas.validate_step({"kind": "text", "text": text})
+        with patch("pywinauto.keyboard.KeyAction") as sender:
+            tas.replay({"window": TARGET, "steps": [step]})
+        self.assertEqual(sender.call_args_list, [call("Á"), call("+"), call("\ud83d"), call("\ude00")])
+        self.assertEqual(sender.return_value.run.call_count, 4)
+        with self.assertRaises(ValueError):
+            tas.validate_step({"kind": "text", "text": "a\nb"})
+
+    def test_manual_click_coordinates_are_relative_to_the_target_window(self):
+        with patch.object(tas, "capture_point", return_value=CLICK["point"]) as capture:
+            result = tas.capture_click(TARGET, (50, 75))
+        self.assertEqual(result, CLICK)
+        capture.assert_called_once_with(42, BOUNDS, 150, 275, application="la aplicación")
+
     def test_reports_the_selected_step_number(self):
         progress = Mock()
         tas.replay({"window": TARGET, "steps": [CLICK, KEY]}, step=2, progress=progress)

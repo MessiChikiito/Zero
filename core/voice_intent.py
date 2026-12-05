@@ -96,6 +96,7 @@ DISCORD_CALL_PHRASES = (
     "abre la llamada de voz",
     "abre la llamada",
     "llamada de discord",
+    "llamada disco",
     "llamada en discord",
     "discord llamada",
     "entra a la llamada",
@@ -114,6 +115,11 @@ DISCORD_CALL_PHRASES = (
 
 DISCORD_CHANNELS = ("juegos", "hablar")
 DISCORD_QUESTION = "¿Juegos o Hablar?"
+WINDOWS_SHUTDOWN = "apagar la pc"
+SHUTDOWN_CONFIRM = "confirmar apagado"
+SHUTDOWN_CANCEL = "cancelar apagado"
+SHUTDOWN_REPLIES = {"si": SHUTDOWN_CONFIRM, "no": SHUTDOWN_CANCEL}
+SHUTDOWN_ANSWERS = frozenset(SHUTDOWN_REPLIES.values())
 
 
 def discord_channel_answer(text: str) -> str | None:
@@ -143,6 +149,7 @@ def discord_call_command(text: str) -> str | None:
 
 
 FOLLOWUP_CHOICES = {
+    WINDOWS_SHUTDOWN: ("¿Apago la PC?", SHUTDOWN_REPLIES),
     DISCORD_CALL: (
         DISCORD_QUESTION, {channel: f"{DISCORD_CALL} en {channel}" for channel in DISCORD_CHANNELS},
     ),
@@ -161,8 +168,26 @@ FOLLOWUP_CHOICES = {
     ),
 }
 
+OPEN_DISCORD_SHARE = "compartir pantalla en discord"
+STOP_DISCORD_SHARE = "corta directo"
+DISCORD_CALL_CONTROLS = {"silencia micro": "mute", "descilencia micro": "unmute",
+                         "sal de la llamada": "leave"}
+DISCORD_LEGACY_MIC = {"silencia mi micro": "silencia micro", "activa mi micro": "descilencia micro"}
+WINDOWS_DEVICE_COMMANDS = {"activa cam": ("camera", True), "desactiva cam": ("camera", False),
+                           "activa micro": ("microphone", True), "desactiva micro": ("microphone", False)}
+DISCORD_STOP_SHARE_PHRASES = {STOP_DISCORD_SHARE, "corta pantalla", "deja de compartir pantalla"}
+DISCORD_SHARE_PHRASES = {OPEN_DISCORD_SHARE, "comparte pantalla", "compartir pantalla", "transmite mi pantalla"}
+OPEN_ZERO_CHAT = "chat"
+OPEN_ZERO_SETTINGS = "configuracion"
+PANEL_COMMANDS = {
+    "chat": OPEN_ZERO_CHAT, "abre el chat": OPEN_ZERO_CHAT, "abre chat": OPEN_ZERO_CHAT,
+    "configuracion": OPEN_ZERO_SETTINGS, "abre configuracion de zero": OPEN_ZERO_SETTINGS,
+}
 CLOSE_POPUP = "cerrar"
 CLOSE_PHRASES = {"cerrar", "cierra", "cerrar ventana", "cierra la ventana", "cierra el popup"}
+PLAY_EXPLOSION = "explota"
+PLAY_OPERA_MUSIC = "pon musica"
+OPEN_NETFLIX_MESSI = "abre netflix.com"
 
 
 QUESTION_COMMANDS = {
@@ -303,8 +328,27 @@ def _clean_target(text: str) -> str:
 def resolve_command(text: str, *, exact_only: bool = False) -> Optional[str]:
     """Convierte lo dictado en un mensaje ejecutable («abre minecraft»)."""
     plain = normalize(text).strip(" .")
-    if plain == "hola":
-        return "hola"
+    if plain in {"hola", PLAY_EXPLOSION, PLAY_OPERA_MUSIC}:
+        return plain
+    if plain in {"pon musica en opera", "reproduce musica", "reproduce musica en opera"}:
+        return PLAY_OPERA_MUSIC
+    if plain in {"abre netflix", "abre netflix con messi", "abre netflix con el perfil messi", "abre netflix perfil messi",
+                 "abre netflix en opera", "abre netflix.com en mi opera"}:
+        return OPEN_NETFLIX_MESSI
+    if plain in {"apagar", "apaga la pc", WINDOWS_SHUTDOWN}:
+        return WINDOWS_SHUTDOWN
+    if plain in SHUTDOWN_ANSWERS:
+        return plain
+    if plain in DISCORD_SHARE_PHRASES:
+        return OPEN_DISCORD_SHARE
+    if plain in DISCORD_STOP_SHARE_PHRASES:
+        return STOP_DISCORD_SHARE
+    if plain in DISCORD_LEGACY_MIC:
+        return DISCORD_LEGACY_MIC[plain]
+    if plain in DISCORD_CALL_CONTROLS or plain in WINDOWS_DEVICE_COMMANDS:
+        return plain
+    if plain in PANEL_COMMANDS:
+        return PANEL_COMMANDS[plain]
     if plain in CLOSE_PHRASES:
         return CLOSE_POPUP
     if plain in QUESTION_COMMANDS:

@@ -25,25 +25,23 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlsplit
 from pathlib import Path
-from tkinter import font as tkfont
+from tkinter import font as tkfont, ttk
+
+from core.editor_style import editor_theme, style_caption
+from core.hud_settings import PANEL_HEIGHT, PANEL_WIDTH, panel_position
+from core.ui_theme import (
+    ACCENT, ACCENT_HOVER, BG, BLUE, BORDER, DISPLAY_FONT, ERROR_COLOR, MONO_FONT,
+    MUTED, PANEL, SELECT, SIGNAL, SURFACE, TEXT, USER_COLOR, USER_SURFACE, YELLOW,
+)
+from core.supernova import DURATION as SUPERNOVA_SECONDS, IGNITION
+from core.voice_hud import TRANSPARENT, VoiceEdges, VoicePanelView, monitor_bounds, passive_window, place_window
+from core.window_motion import animate_frames, chat_window_painter, display_refresh_rate
 
 BASE_DIR = Path(__file__).resolve().parent
 BASE_URL = os.getenv("ZERO_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 SESSION_ID = os.getenv("ZERO_SESSION_ID", "overlay")
 LOGS_DIR = BASE_DIR / "logs"
 
-BG = "#0b0c12"
-PANEL = "#12141e"
-SURFACE = "#1a1d2b"
-BORDER = "#303447"
-TEXT = "#eff0fa"
-MUTED = "#a6acc0"
-ACCENT = "#f4fc51"
-CYAN = "#57eadb"
-MAGENTA = "#ff759d"
-USER_COLOR = "#ecf3a0"
-ERROR_COLOR = "#ff91a4"
-SYSTEM_COLOR = "#a6acc0"
 PLACEHOLDER = "Pregúntame o pídeme una acción…"
 
 PHASE_LABELS = {
@@ -57,7 +55,7 @@ PHASE_LABELS = {
     "stopping": "Deteniendo la tarea",
 }
 TASK_COLORS = {
-    "verified": CYAN, "unverified": ACCENT, "blocked": ERROR_COLOR, "stopped": MUTED,
+    "verified": SIGNAL, "unverified": ACCENT, "blocked": ERROR_COLOR, "stopped": MUTED,
 }
 
 TASK_LABELS = {
@@ -77,8 +75,50 @@ def cut_panel(canvas, x1, y1, x2, y2, cut=7, **kwargs):
 
 
 def paint_mark(canvas):
-    cut_panel(canvas, 0, 0, 36, 32, fill=ACCENT)
-    canvas.create_line(10, 9, 25, 9, 11, 23, 26, 23, fill=BG, width=3)
+    cut_panel(canvas, 0, 1, 44, 43, 8, fill=SURFACE, outline=BORDER)
+    canvas.create_polygon(10, 11, 33, 11, 33, 15, 17, 30, 34, 30, 34, 34, 10, 34,
+                          10, 30, 26, 15, 10, 15, fill=ACCENT)
+    canvas.create_line(5, 3, 17, 3, fill=SIGNAL)
+    canvas.create_line(30, 40, 39, 40, fill=SIGNAL)
+
+
+def paint_chat_banner(event):
+    canvas = event.widget
+    width, height = event.width, event.height
+    canvas.delete("all")
+    cut_panel(canvas, 1, 1, width - 1, height - 1, 18, fill=PANEL, outline=BORDER)
+    center_x, center_y = width * 0.77, height * 0.54
+    unit = min(width * 0.164, height * 0.37, 79)
+    for factor, color in ((1.16, "#122124"), (0.98, "#15292d"), (0.76, "#193337"), (0.53, "#204144")):
+        radius = unit * factor
+        canvas.create_oval(center_x - radius, center_y - radius, center_x + radius, center_y + radius,
+                           fill=color, outline="")
+    for index in range(-3, 4):
+        offset = index * unit / 4
+        canvas.create_line(center_x - unit, center_y + offset, center_x + unit, center_y + offset, fill="#2b5357")
+        canvas.create_line(center_x + offset, center_y - unit, center_x + offset, center_y + unit, fill="#2b5357")
+    for factor in (1.0, 0.83, 0.62):
+        radius = unit * factor
+        canvas.create_oval(center_x - radius, center_y - radius, center_x + radius, center_y + radius,
+                           outline=BORDER, dash=(3, 4) if factor == 0.83 else ())
+    for angle, color in ((-0.58, BLUE), (2.38, YELLOW)):
+        x = center_x + math.cos(angle) * unit
+        y = center_y + math.sin(angle) * unit
+        canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill=color, outline="")
+        dx = 18 if x > center_x else -18
+        canvas.create_line(x, y, x + dx, y - 9, x + dx * 1.5, y - 9, fill=BORDER)
+    peak, bottom = center_y - unit * 0.69, center_y + unit * 0.65
+    left, right = center_x - unit * 0.46, center_x + unit * 0.46
+    canvas.create_polygon(center_x, peak, left, center_y, center_x, bottom,
+                          fill="#17454b", outline=BLUE, width=1)
+    canvas.create_polygon(center_x, peak, right, center_y, center_x, bottom,
+                          fill="#482422", outline=ERROR_COLOR, width=1)
+    canvas.create_line(left, center_y, center_x, center_y + unit * 0.15, right, center_y, fill=ERROR_COLOR, width=1)
+    canvas.create_line(21, height * 0.24, 61, height * 0.24, fill=ACCENT, width=2)
+    canvas.create_text(21, height * 0.53, text="¿Qué quieres\nhacer?", anchor="w", fill=TEXT,
+                       justify="left", font=(DISPLAY_FONT, -33 if width >= 390 else -26))
+    canvas.create_line(23, height * 0.81, 34, height * 0.81, 39, height * 0.78, 102, height * 0.78,
+                       fill=BORDER)
 
 
 def paint_close(canvas, color):
@@ -89,13 +129,6 @@ def paint_close(canvas, color):
 def paint_options(canvas, color):
     for x in (8, 14, 20):
         canvas.create_oval(x - 1, 13, x + 1, 15, fill=color, outline=color)
-
-
-def paint_chat(canvas, color):
-    canvas.create_polygon(6, 7, 22, 7, 22, 18, 14, 18, 9, 22, 9, 18, 6, 18,
-                          fill="", outline=color, width=2)
-    canvas.create_line(10, 11, 18, 11, fill=color)
-    canvas.create_line(10, 14, 16, 14, fill=color)
 
 
 def paint_settings(canvas, color):
@@ -113,53 +146,13 @@ def paint_grip(canvas, color):
         canvas.create_line(14 - offset, 14, 14, 14 - offset, fill=color, width=1)
 
 
-def smootherstep(progress: float) -> float:
-    """Curva con arranque y frenada suaves (velocidad cero en ambos extremos)."""
-    progress = min(1.0, max(0.0, progress))
-    return progress * progress * progress * (progress * (progress * 6 - 15) + 10)
-
-
 FRAME_MS = 16
+CHAT_ENTER_MS = 340
+CHAT_ENTER_OFFSET = 60
 
 
 def motion_enabled():
     return os.getenv("ZERO_ANIM", "1").strip() != "0"
-
-
-def animate_frames(window, duration_ms, paint, *, motion=True, on_done=None):
-    """Pinta el progreso de una transición y devuelve una función para cancelarla."""
-    started = time.monotonic()
-    animated = motion and duration_ms > 0
-    job = None
-    cancelled = False
-
-    def step():
-        nonlocal job
-        job = None
-        if cancelled:
-            return
-        progress = min(1.0, (time.monotonic() - started) * 1000 / duration_ms) if animated else 1.0
-        try:
-            paint(smootherstep(progress))
-            if progress < 1.0:
-                job = window.after(FRAME_MS, step)
-            elif on_done is not None:
-                on_done()
-        except tk.TclError:
-            return
-
-    def cancel():
-        nonlocal job, cancelled
-        cancelled = True
-        if job is not None:
-            try:
-                window.after_cancel(job)
-            except tk.TclError:
-                pass
-            job = None
-
-    step()
-    return cancel
 
 
 def sound(event: str) -> None:
@@ -217,14 +210,14 @@ class PillButton(tk.Canvas):
 
     def _paint(self, hover=False):
         self.delete("all")
-        fill = "#ffffa4" if hover else ACCENT
+        fill = ACCENT_HOVER if hover else ACCENT
         if not self._enabled:
             fill = SURFACE
         width, height = int(self["width"]), int(self["height"])
         cut_panel(self, 1, 1, width - 1, height - 1, fill=fill,
-                  outline=CYAN if self.focus_get() == self else fill)
+                  outline=SIGNAL if self.focus_get() == self else fill)
         self.create_text(
-            width // 2, height // 2, text=self._text,
+            width // 2, height // 2, text="Enviar  →" if self._text == "Enviar" else self._text,
             fill=BG if self._enabled else MUTED,
             font=("Segoe UI", 9, "bold"),
         )
@@ -243,20 +236,12 @@ class PillButton(tk.Canvas):
 class VoicePopup:
     """Estado de la escucha y de la orden de voz."""
 
-    WIDTH = 453
-    HEIGHT = 159
-    MARGIN = 32
-    TOP = 36
-    BACKGROUND = "#10141f"
-    SLIDE_MS = 430
-    HIDE_MS = 330
-    ART_SIZE = (122, 91)
+    WIDTH = PANEL_WIDTH
+    HEIGHT = PANEL_HEIGHT
+    BACKGROUND = PANEL
 
-    def __init__(self, root, open_chat, on_close=None, input_level=None, open_settings=None):
-        from PIL import ImageTk
-
-        from core.app_settings import voice_style
-        from core.voice_animation import render
+    def __init__(self, root, on_close=None, input_level=None):
+        from core.app_settings import voice_hud_settings, voice_style
 
         self.window = tk.Toplevel(root)
         self.window.withdraw()
@@ -265,6 +250,8 @@ class VoicePopup:
         self.window.attributes("-topmost", True)
         self.window.attributes("-alpha", 0.0)
         self._pulse_job = None
+        self._explosion = None
+        self._dismiss_job = None
         self._on_close = on_close
         self._input_level = 0.0
         self._read_input_level = input_level
@@ -273,43 +260,34 @@ class VoicePopup:
         self._phase = 0.0
         self._last_frame = time.monotonic()
         self._glyph_mix = 0.0
-        self._glyph_color = CYAN
-        self._offset = 48
+        self._glyph_color = SIGNAL
+        self._offset = 0
         self._alpha = 0.0
         self._cancel_transition = lambda: None
         self._cancel_accent = lambda: None
-        self._accent = CYAN
+        self._accent = SIGNAL
         self._leaving = False
-        self._motion = motion_enabled()
+        self._allow_motion = motion_enabled()
+        self._layout = voice_hud_settings()
+        self._motion = self._allow_motion and self._layout.motion
+        self._frame_ms = FRAME_MS
 
-        transparent = "#ff00ff" if os.name == "nt" else self.BACKGROUND
-        if os.name == "nt":
-            self.window.attributes("-transparentcolor", transparent)
-        canvas = tk.Canvas(self.window, width=self.WIDTH, height=self.HEIGHT,
-                           bg=transparent, highlightthickness=0, bd=0)
-        canvas.pack()
-        self.canvas = canvas
+        transparent = TRANSPARENT if os.name == "nt" else self.BACKGROUND
+        self.canvas = tk.Canvas(self.window, width=self.WIDTH, height=self.HEIGHT,
+                                bg=transparent, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        self._view = VoicePanelView(self.canvas)
+        self._frame_handle = passive_window(self.window)
+        self._side_edges = VoiceEdges(self.window)
+        self._window_size = None
+        self._configure_layout(self._layout, {"PANEL": PANEL, "TEXT": TEXT, "SIGNAL": SIGNAL})
+        self.window.bind("<Destroy>", self._on_destroy, add="+")
 
-        canvas.create_polygon(
-            1, 12, 12, 1, 439, 1, 451, 13, 451, 145, 439, 157, 13, 157, 1, 145,
-            fill=self.BACKGROUND, outline="#354057",
-        )
-        self.edge = canvas.create_rectangle(17, 17, 20, 34, width=0, fill=self._accent)
-        canvas.create_text(28, 25, text="Zero · Voz", anchor="w", fill=TEXT, font=("Segoe UI", -14, "bold"))
-        canvas.create_line(17, 43, 434, 43, fill="#283247")
-        for x, painter, action in (
-            (350, paint_chat, open_chat), (387, paint_settings, open_settings), (423, paint_close, self.hide),
-        ):
-            if action is not None:
-                button = IconButton(canvas, painter, action, fg=MUTED, hover=CYAN, bg=self.BACKGROUND)
-                canvas.create_window(x, 23, window=button)
-        self._art = ImageTk.PhotoImage(render(self._style, self.ART_SIZE, 0, 0), master=canvas)
-        self._art_item = canvas.create_image(80, 98, image=self._art)
-        canvas.create_rectangle(19, 52, 141, 144, outline="#2c3b54")
-        self.glyph = canvas.create_text(80, 98, font=("Segoe UI Symbol", -29), state="hidden")
-        self.status = canvas.create_text(155, 63, width=281, anchor="nw", font=("Segoe UI", -22, "bold"))
-        self.message = canvas.create_text(156, 99, width=270, anchor="nw",
-                                          fill="#b8c4d8", font=("Segoe UI", -14))
+    def _on_destroy(self, event):
+        if event.widget is self.window:
+            self._cancel_jobs()
+            self._cancel_dismiss()
+            self._close_explosion()
 
     def set_style(self, style):
         self._style = style
@@ -317,20 +295,80 @@ class VoicePopup:
             self._cancel_jobs()
             self._paint_motion()
 
-    def show(self):
-        from core.app_settings import voice_style
+    def _configure_layout(self, layout, palette):
+        self._layout = layout
+        self._motion = self._allow_motion and layout.motion
+        self._monitor = monitor_bounds(self.window, layout.monitor)
+        self._placement = panel_position(self._monitor, layout)
+        _, _, width, height, scale = self._placement
+        if self._window_size != (width, height):
+            self._window_size = (width, height)
+            self.canvas.configure(width=width, height=height)
+            self.window.geometry(f"{width}x{height}")
+        self._view.configure(layout, palette, scale)
+        self.edge = self._view.edge
+        self.canvas.itemconfigure(self.edge, fill=self._accent)
+
+    def show(self, layout=None):
+        from core.app_settings import voice_hud_settings, voice_style
+        from core.ui_theme import color_profiles
 
         self._style = voice_style()
+        profiles, selected = color_profiles()
+        palette = profiles[selected]
+        self._cancel_accent()
+        self._configure_layout(layout if layout is not None else voice_hud_settings(), palette)
+        self._side_edges.show(self._monitor, self._layout.edge_color or palette["SIGNAL"], self._layout)
         if self.window.state() == "withdrawn":
-            self._offset, self._alpha = (48, 0.0) if self._motion else (0, 1.0)
+            self._offset, self._alpha = (self._layout.slide_px, 0.0) if self._motion else (0, 1.0)
             self._paint_position(self._offset, self._alpha)
             self.window.deiconify()
             self.window.lift()
-            self._transition(0, 1.0, self.SLIDE_MS)
+            self._transition(0, 1.0, self._layout.enter_ms)
         elif self._leaving:
-            self._transition(0, 1.0, self.SLIDE_MS)
+            self._transition(0, 1.0, self._layout.enter_ms)
+        else:
+            self._paint_position(self._offset, self._alpha)
+        self._frame_ms = max(1, round(1000 / display_refresh_rate(self.window)))
         self._leaving = False
-        self.update("Escuchando", "Pídeme algo. Di «cerrar» para salir.", mode="listen")
+        self._listen_color = palette.get("BLUE", BLUE)
+        self._show_listening()
+
+    def _show_listening(self):
+        from core.voice_settings import read_settings
+
+        hint = ("Di una frase entrenada." if read_settings()["acoustic_only"]
+                else "Di una orden o «cerrar» para salir.")
+        self.update("Escuchando", hint, self._listen_color, mode="listen")
+
+    def play_explosion(self):
+        from core.supernova_overlay import SupernovaOverlay
+
+        if self.window.state() == "withdrawn" or self._leaving:
+            self.show()
+        if not self._motion:
+            sound("supernova")
+            self.update("Supernova", "", YELLOW, mode="result")
+            return
+        self._close_explosion()
+        try:
+            self._explosion = SupernovaOverlay(self.window, self._monitor)
+            if self._explosion.fallback_reason:
+                log(f"Supernova en modo software: {self._explosion.fallback_reason}")
+        except Exception as exc:
+            log(f"Supernova: {exc}")
+            self.update("Supernova", "El efecto visual no está disponible.", YELLOW, mode="result")
+            return
+        self._explosion_period = 1.0 / display_refresh_rate(self.window)
+        self._explosion_started = time.monotonic()
+        self._impact_played = False
+        sound("supernova-charge")
+        self.update("Supernova", "", YELLOW, mode="explosion")
+
+    def _close_explosion(self):
+        if self._explosion is not None:
+            self._explosion.close()
+            self._explosion = None
 
     def set_input_level(self, value):
         self._input_level = value
@@ -338,29 +376,66 @@ class VoicePopup:
                 and self.window.state() != "withdrawn" and not self._leaving):
             self._paint_motion()
 
-    def update(self, status, message, color=CYAN, *, mode="working"):
+    def update(self, status, message, color=SIGNAL, *, mode="working"):
         self._cancel_jobs()
+        self._cancel_dismiss()
+        if self._mode_for_symbol() and mode != getattr(self, "_mode", None) and self._motion:
+            self._glyph_mix = 0.0
+        if mode != "explosion":
+            self._close_explosion()
         self._mode = mode
         self._last_frame = time.monotonic()
-        self.canvas.itemconfigure(self.status, text=status, fill=TEXT)
-        self.canvas.itemconfigure(self.message, text=message)
+        self._view.set_state(status, message, mode)
         self._transition_accent(color)
-        glyph = {"question": "?", "success": "✓", "error": "!", "result": "→"}.get(mode)
-        if glyph:
+        if self._mode_for_symbol():
             self._glyph_color = color
-            self.canvas.itemconfigure(self.glyph, text=glyph)
         if self.window.state() != "withdrawn" and not self._leaving:
             self._paint_motion()
+            if mode in {"success", "error", "result"}:
+                self.dismiss_after(self._layout.result_ms)
+
+    def dismiss_after(self, duration_ms):
+        self._cancel_dismiss()
+        self._dismiss_job = self.window.after(duration_ms, self._dismiss)
+
+    def _mode_for_symbol(self):
+        return getattr(self, "_mode", None) in {"question", "success", "error", "result"}
+
+    def _cancel_dismiss(self):
+        if self._dismiss_job is not None:
+            self.window.after_cancel(self._dismiss_job)
+            self._dismiss_job = None
+
+    def _dismiss(self):
+        self._dismiss_job = None
+        self.hide()
 
     def _paint_motion(self):
-        from PIL import Image
-
-        from core.voice_animation import BACKDROP, render
-
         now = time.monotonic()
+        self._pulse_job = None
+        if self._mode == "explosion":
+            elapsed = now - self._explosion_started
+            if elapsed >= SUPERNOVA_SECONDS:
+                self._show_listening()
+            else:
+                try:
+                    self._explosion.draw(elapsed)
+                    if elapsed >= IGNITION and not self._impact_played:
+                        self._impact_played = True
+                        sound("supernova")
+                except Exception as exc:
+                    log(f"Supernova: {exc}")
+                    self._show_listening()
+                    return
+                period = self._explosion_period
+                next_tick = (round(elapsed / period) + 1) * period
+                spent = time.monotonic() - self._explosion_started
+                delay = max(1, round(1000 * (next_tick - spent)))
+                self._pulse_job = self.window.after(delay, self._paint_motion)
+            return
+
         delta = min(0.05, max(0.001, now - self._last_frame))
         self._last_frame = now
-        self._pulse_job = None
         if self._motion:
             if self._read_input_level is not None:
                 self._input_level = self._read_input_level()
@@ -368,7 +443,7 @@ class VoicePopup:
             response = 1 - math.exp(-delta / (0.065 if level > self._level else 0.23))
             self._level += (level - self._level) * response
             self._phase += delta * (0.85 + self._level * 1.15)
-        target = 1.0 if self._mode in {"question", "success", "error", "result"} else 0.0
+        target = 1.0 if self._mode_for_symbol() else 0.0
         if self._motion:
             self._glyph_mix += (target - self._glyph_mix) * (1 - math.exp(-delta / 0.09))
         else:
@@ -376,34 +451,28 @@ class VoicePopup:
         if abs(target - self._glyph_mix) < 0.005:
             self._glyph_mix = target
 
-        if self._glyph_mix < 1:
-            frame = render(self._style, self.ART_SIZE, self._phase, self._level)
-            if self._glyph_mix > 0:
-                frame = Image.blend(frame, Image.new("RGB", self.ART_SIZE, BACKDROP), self._glyph_mix)
-            self._art.paste(frame)
-        self.canvas.itemconfigure(self._art_item, state="hidden" if self._glyph_mix == 1 else "normal")
-        if self._glyph_mix > 0:
-            bg = self.canvas.winfo_rgb(BACKDROP)
-            fg = self.canvas.winfo_rgb(self._glyph_color)
-            color = "#" + "".join(
-                f"{round((a + (b - a) * self._glyph_mix) / 257):02x}" for a, b in zip(bg, fg)
-            )
-            self.canvas.itemconfigure(self.glyph, fill=color, state="normal")
-        else:
-            self.canvas.itemconfigure(self.glyph, state="hidden")
+        self._view.paint_figure(self._style, self._phase, self._level, self._glyph_mix, self._glyph_color)
         active = (self._mode in {"listen", "working"} or self._level >= 0.07
                   or self._glyph_mix != target)
-        if self._motion and active:
-            self._pulse_job = self.window.after(FRAME_MS, self._paint_motion)
+        if self._motion and active and self._layout.show_figure:
+            self._pulse_job = self.window.after(self._frame_ms, self._paint_motion)
 
     def suspend(self):
+        self._close_explosion()
+        if getattr(self, "_mode", None) == "explosion":
+            self._mode = "listen"
+        self._cancel_dismiss()
         self._cancel_transition()
         self._cancel_accent()
         self._cancel_jobs()
         self._leaving = False
-        self.window.withdraw()
+        self._withdraw()
 
     def hide(self):
+        self._close_explosion()
+        if getattr(self, "_mode", None) == "explosion":
+            self._mode = "listen"
+        self._cancel_dismiss()
         if self._on_close is not None:
             self._on_close()
         self._input_level = self._level = 0.0
@@ -412,7 +481,7 @@ class VoicePopup:
         if self._leaving or self.window.state() == "withdrawn":
             return
         self._leaving = True
-        self._transition(36, 0.0, self.HIDE_MS)
+        self._transition(self._layout.slide_px * 0.75, 0.0, self._layout.exit_ms)
 
     def _transition_accent(self, color):
         self._cancel_accent()
@@ -432,9 +501,17 @@ class VoicePopup:
 
     def _paint_position(self, offset, alpha):
         self._offset, self._alpha = offset, alpha
-        x = max(0, self.window.winfo_screenwidth() - self.WIDTH - self.MARGIN)
-        self.window.geometry(f"+{round(x + offset)}+{self.TOP}")
-        self.window.attributes("-alpha", round(alpha, 3))
+        x, y, _, _, scale = self._placement
+        dx, dy = {
+            "left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1), "fade": (0, 0),
+        }[self._layout.slide_direction]
+        place_window(self.window, self._frame_handle, x + dx * offset * scale, round(y + dy * offset * scale))
+        self.window.attributes("-alpha", round(alpha * self._layout.opacity_pct / 100, 3))
+        self._side_edges.opacity(alpha)
+
+    def _withdraw(self):
+        self.window.withdraw()
+        self._side_edges.hide()
 
     def _transition(self, end_offset, end_alpha, duration):
         self._cancel_transition()
@@ -446,7 +523,7 @@ class VoicePopup:
 
         self._cancel_transition = animate_frames(
             self.window, duration, paint, motion=self._motion,
-            on_done=self.window.withdraw if end_alpha == 0 else None,
+            on_done=self._withdraw if end_alpha == 0 else None,
         )
 
     def _cancel_jobs(self):
@@ -489,13 +566,14 @@ class LogViewer:
         self.auto = tk.BooleanVar(value=True)
         ttk.Checkbutton(toolbar, text="Auto", variable=self.auto,
                         command=self._schedule).pack(side="left")
-        ttk.Button(toolbar, text="Actualizar", command=self.refresh).pack(side="left", padx=(8, 0))
+        refresh = ttk.Button(toolbar, text="Actualizar", command=self.refresh)
+        refresh.pack(side="left", padx=(8, 0))
 
         wrapper = ttk.Frame(panel)
         wrapper.pack(fill="both", expand=True, pady=(10, 8))
         self.text = tk.Text(
             wrapper, width=104, height=26, wrap="none", font=("Consolas", 10),
-            bg="#0d1016", fg="#d8e2ea", insertbackground="#d8e2ea", relief="flat",
+            bg=BG, fg=TEXT, insertbackground=SIGNAL, relief="flat",
         )
         scroll = ttk.Scrollbar(wrapper, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set)
@@ -509,6 +587,9 @@ class LogViewer:
         ttk.Button(actions, text="Vaciar archivo", command=self._clear).pack(side="right")
         ttk.Button(actions, text="Abrir carpeta", command=self._open_folder).pack(side="right", padx=(0, 8))
 
+        from core.editor_style import style_editor
+
+        style_editor(self.window, refresh)
         self.window.protocol("WM_DELETE_WINDOW", self._close)
         self.refresh()
         self._schedule()
@@ -590,10 +671,22 @@ class LogViewer:
         self.window.destroy()
 
 
+def voice_tas_actions():
+    from core.tas_sequences import load_sequences, sequence_command
+
+    try:
+        return {
+            f"TAS · {sequence['name']}": sequence_command(key)
+            for key, sequence in load_sequences().items()
+        }
+    except ValueError:
+        return {}
+
+
 class SettingsWindow:
     """Registro de actividad y frases de voz, en una sola ventana."""
 
-    def __init__(self, root, open_tas=None, on_visual=None):
+    def __init__(self, root, open_tas=None, on_visual=None, open_calibration=None):
         from tkinter import ttk
 
         from core.app_settings import activity_log_enabled
@@ -603,21 +696,48 @@ class SettingsWindow:
         self.root = root
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Configuración")
+        self.window.attributes("-topmost", True)
         self.window.geometry("660x490+56+92")
         self.window.minsize(620, 470)
         self._viewer = None
+        self._hud_editor = None
+        self._hud_demo = None
 
         outer = ttk.Frame(self.window, padding=18)
         outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="Configuración", font=("Segoe UI", 21, "bold")).pack(anchor="w", pady=(0, 10))
+        ttk.Label(outer, text="Configuración", font=(DISPLAY_FONT, 23)).pack(anchor="w", pady=(0, 10))
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="both", expand=True)
         self.voice_tab = ttk.Frame(self.tabs, padding=14)
         appearance = ttk.Frame(self.tabs, padding=14)
         general = ttk.Frame(self.tabs, padding=14)
         self.tabs.add(self.voice_tab, text="Comandos de voz")
-        self.tabs.add(appearance, text="Animación de voz")
+        self.tabs.add(appearance, text="Panel de voz")
         self.tabs.add(general, text="General")
+        calibration = ttk.Frame(self.tabs, padding=14)
+        self.tabs.add(calibration, text="Calibración de voz")
+        colors = ttk.Frame(self.tabs, padding=14)
+        self.tabs.add(colors, text="Colores")
+        self._build_color_tab(colors)
+        ttk.Label(calibration, text="Perfiles acústicos", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(
+            calibration, text="Graba la activación de Zero y las frases de tus acciones. Puedes probarlas sin ejecutarlas.",
+            wraplength=475, justify="left",
+        ).pack(anchor="w", pady=(5, 10))
+        if open_calibration is not None:
+            self.calibration_button = ttk.Button(calibration, text="Abrir calibración…", command=open_calibration)
+            self.calibration_button.pack(anchor="w")
+        self.acoustic_only = tk.BooleanVar(value=read_settings()["acoustic_only"])
+        ttk.Checkbutton(
+            calibration, text="Usar solo reconocimiento acústico para las órdenes",
+            variable=self.acoustic_only, command=self._toggle_acoustic_only,
+        ).pack(anchor="w", pady=(16, 4))
+        ttk.Label(
+            calibration, text="«Oye Zero» se comprueba siempre con el patrón acústico y una transcripción. "
+            "Para las órdenes, puedes permitir que Moonshine interprete las frases sin coincidencia acústica.",
+            wraplength=475, justify="left",
+        ).pack(anchor="w")
+        self._build_wake_monitor_picker(calibration)
         panel = self.voice_tab
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(3, weight=1)
@@ -633,13 +753,14 @@ class SettingsWindow:
         self.command.bind("<KeyRelease>", self._filter_actions)
         ttk.Button(picker, text="Cargar", command=self._load).pack(side="left", padx=(6, 0))
         if open_tas is not None:
-            ttk.Button(picker, text="Abrir TAS…", command=open_tas).pack(side="left", padx=(6, 0))
+            ttk.Button(picker, text="Crear acción TAS…", command=open_tas).pack(side="left", padx=(6, 0))
 
         ttk.Label(panel, text="Frases alternativas · Una por línea").grid(row=2, sticky="w")
         self.phrases = tk.Text(
             panel, width=1, height=2, wrap="word", font=("Segoe UI", 11),
-            bg="#171d2a", fg="#edf2ff", insertbackground="#83e3cb", selectbackground="#345b5a",
-            undo=True, padx=9, pady=7, borderwidth=0, highlightthickness=1, highlightbackground="#334056",
+            bg=SURFACE, fg=TEXT, insertbackground=SIGNAL, selectbackground=SELECT, selectforeground=TEXT,
+            undo=True, padx=9, pady=7, borderwidth=0, highlightthickness=1, highlightbackground=BORDER,
+            highlightcolor=SIGNAL,
         )
         self.phrases.grid(row=3, sticky="nsew", pady=(4, 7))
 
@@ -686,6 +807,139 @@ class SettingsWindow:
         self._load()
         self.window.lift()
 
+    def _build_color_tab(self, panel):
+        from tkinter import colorchooser
+        from core.ui_theme import COLOR_FIELDS, COLOR_PRESETS, color_profiles, save_color_profile
+
+        profiles, active = color_profiles()
+        selected = tk.StringVar(master=panel, value=active)
+        name = tk.StringVar(master=panel)
+        profile_row = ttk.Frame(panel)
+        profile_row.pack(fill="x")
+        picker = ttk.Combobox(profile_row, state="readonly", values=tuple(profiles), textvariable=selected)
+        picker.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        preview = tk.Canvas(panel, height=58, highlightthickness=0)
+        preview.pack(fill="x", pady=(8, 6))
+        fields = ttk.Frame(panel)
+        fields.pack(fill="x")
+        values = {}
+        swatches = {}
+        for column in range(3):
+            fields.columnconfigure(column, weight=1, uniform="color")
+        for i, (key, label) in enumerate(COLOR_FIELDS.items()):
+            row, col = divmod(i, 3)
+            cell = ttk.Frame(fields)
+            cell.grid(row=row, column=col, sticky="ew", padx=(0, 8) if col < 2 else 0, pady=(0, 4))
+            heading = ttk.Frame(cell)
+            heading.pack(fill="x")
+            ttk.Label(heading, text=label).pack(side="left")
+            value = values[key] = tk.StringVar(master=panel)
+
+            def choose(current=value):
+                color = colorchooser.askcolor(initialcolor=current.get(), parent=self.window)[1]
+                if color:
+                    current.set(color)
+
+            code = tk.Button(
+                heading, textvariable=value, command=choose, bg=SURFACE, fg=TEXT, relief="flat",
+                activebackground=BORDER, activeforeground=TEXT, cursor="hand2", padx=4, pady=1,
+                font=(MONO_FONT, 9), takefocus=True,
+            )
+            code.pack(side="right")
+            code.bind("<Return>", lambda _event, open_picker=choose: open_picker())
+            swatch = swatches[key] = tk.Canvas(
+                cell, height=12, highlightthickness=1, highlightbackground=BORDER,
+                borderwidth=0, cursor="hand2",
+            )
+            swatch.pack(fill="x", pady=(2, 0))
+            swatch.bind("<Button-1>", lambda _event, open_picker=choose: open_picker())
+
+        def draw(*_):
+            colors = {key: value.get() for key, value in values.items()}
+            if not all(colors.values()):
+                return
+            for key, swatch in swatches.items():
+                swatch.configure(bg=colors[key])
+            preview.configure(bg=colors["BG"])
+            preview.delete("all")
+            preview.create_rectangle(7, 7, 247, 51, fill=colors["PANEL"], outline=colors["SURFACE"])
+            preview.create_oval(19, 25, 26, 32, fill=colors["SIGNAL"], outline="")
+            preview.create_text(35, 29, anchor="w", text="Zero · Escuchando", fill=colors["TEXT"])
+            for i, key in enumerate(("ACCENT", "BLUE", "YELLOW", "ERROR_COLOR")):
+                x = 270 + 39 * i
+                preview.create_rectangle(x, 16, x + 33, 43, fill=colors[key], outline="")
+
+        def load(_event=None):
+            for key, value in values.items():
+                value.set(profiles[selected.get()][key])
+            name.set(selected.get() if selected.get() not in COLOR_PRESETS else "")
+            draw()
+
+        def apply(copy):
+            target = name.get().strip() if copy else selected.get()
+            try:
+                save_color_profile(target, {key: value.get() for key, value in values.items()} if copy else None)
+            except (ValueError, OSError) as exc:
+                self.status.set(str(exc))
+                return
+            latest, _ = color_profiles()
+            profiles.update(latest)
+            picker.configure(values=tuple(profiles))
+            selected.set(target)
+            load()
+            self.status.set(f"Perfil «{target}» guardado. Se aplicará al reiniciar Zero.")
+
+        for value in values.values():
+            value.trace_add("write", draw)
+        picker.bind("<<ComboboxSelected>>", load)
+        ttk.Button(profile_row, text="Usar perfil guardado", command=lambda: apply(False)).pack(side="right")
+        controls = ttk.Frame(panel)
+        controls.pack(fill="x", pady=(5, 0))
+        ttk.Label(controls, text="Nombre del perfil").pack(side="left")
+        ttk.Entry(controls, textvariable=name, width=22).pack(side="left", padx=6)
+        ttk.Button(controls, text="Guardar perfil", command=lambda: apply(True)).pack(side="left")
+        load()
+
+    def _build_wake_monitor_picker(self, panel):
+        from tkinter import ttk
+
+        from core.voice_hud import monitor_choices
+        from core.voice_settings import read_settings, save_settings
+
+        row = ttk.Frame(panel)
+        row.pack(fill="x", pady=(18, 4))
+        ttk.Label(row, text="Activar «Oye Zero» en").pack(side="left", padx=(0, 10))
+        self.wake_monitor_picker = ttk.Combobox(row, state="readonly", width=30)
+        self.wake_monitor_picker.pack(side="left")
+        ttk.Label(panel, text="Se usa el monitor de la ventana en foco. La ubicación del cuadro se ajusta en Panel de voz.",
+                  wraplength=475, justify="left").pack(anchor="w")
+        choices = {}
+
+        def refresh():
+            current = read_settings()["wake_monitor"]
+            choices.clear()
+            choices["any"] = "Cualquier pantalla"
+            choices.update((key, label) for key, label in monitor_choices().items() if key != "active")
+            choices.setdefault(current, "Monitor desconectado")
+            self.wake_monitor_picker.configure(values=tuple(choices.values()))
+            self.wake_monitor_picker.set(choices[current])
+
+        def choose(_event):
+            index = self.wake_monitor_picker.current()
+            if index < 0:
+                return
+            settings = read_settings()
+            settings["wake_monitor"] = tuple(choices)[index]
+            try:
+                save_settings(settings)
+            except OSError:
+                refresh()
+                self.status.set("No pude guardar el monitor de activación.")
+
+        self.wake_monitor_picker.configure(postcommand=refresh)
+        self.wake_monitor_picker.bind("<<ComboboxSelected>>", choose)
+        refresh()
+
     def _build_animation_tab(self, panel, on_visual):
         from tkinter import ttk
 
@@ -697,7 +951,11 @@ class SettingsWindow:
         size = (250, 168)
         self.visual_choice = tk.StringVar(value=STYLES[voice_style()])
         ids = {name: key for key, name in STYLES.items()}
-        ttk.Label(panel, text="Estilo del indicador de voz", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        header = ttk.Frame(panel)
+        header.pack(fill="x")
+        ttk.Label(header, text="Estilo del indicador de voz", font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.hud_editor_button = ttk.Button(header, text="Editar cuadro…", command=self._open_hud_editor)
+        self.hud_editor_button.pack(side="right")
         self.visual_picker = ttk.Combobox(panel, values=list(ids), state="readonly", textvariable=self.visual_choice)
         self.visual_picker.pack(fill="x", pady=(4, 10))
         preview = tk.Canvas(panel, width=size[0], height=size[1], bg=BACKDROP, highlightthickness=0)
@@ -761,17 +1019,32 @@ class SettingsWindow:
         self.visual_picker.bind("<<ComboboxSelected>>", choose)
         ttk.Button(panel, text="Simular voz", command=demo).pack(pady=(10, 0))
 
+    def _open_hud_editor(self):
+        from core.voice_hud_editor import VoiceHudEditor
+
+        if self._hud_editor is not None and self._hud_editor.window.winfo_exists():
+            self._hud_editor.show()
+        else:
+            self._hud_editor = VoiceHudEditor(self.window, self._demo_hud)
+
+    def _demo_hud(self, layout, choice):
+        from core.ui_theme import color_profiles
+        from core.voice_hud_editor import preview_state
+
+        popup = self._hud_demo
+        if popup is None or not popup.window.winfo_exists():
+            popup = self._hud_demo = VoicePopup(self._hud_editor.window)
+        profiles, active = color_profiles()
+        status, _, mode, color = preview_state(choice, profiles[active])
+        popup.show(layout)
+        popup.update(status, "Vista previa del cuadro.", color, mode=mode)
+        if mode in {"listen", "question"}:
+            popup.dismiss_after(3200)
+
     def _refresh_actions(self):
-        from core.tas_sequences import load_sequences, sequence_command
         from core.wake_word import editable_commands
 
-        try:
-            self.tas_actions = {
-                f"TAS · {sequence['name']}": sequence_command(key)
-                for key, sequence in load_sequences().items()
-            }
-        except ValueError:
-            self.tas_actions = {}
+        self.tas_actions = voice_tas_actions()
         self.action_choices = (*sorted(self.tas_actions, key=str.casefold), *editable_commands())
         self.command.configure(values=self.action_choices)
 
@@ -837,6 +1110,19 @@ class SettingsWindow:
             self.status.set(f"No pude guardar el registro: {exc}")
             return
         self.status.set("Registro activado." if self.log_enabled.get() else "Registro desactivado.")
+
+    def _toggle_acoustic_only(self):
+        from core.voice_settings import read_settings, save_settings
+
+        settings = read_settings()
+        enabled = self.acoustic_only.get()
+        try:
+            save_settings({**settings, "acoustic_only": enabled})
+        except OSError as exc:
+            self.acoustic_only.set(settings["acoustic_only"])
+            self.status.set(f"No pude guardar el modo de voz: {exc}")
+            return
+        self.status.set("Modo acústico activado." if enabled else "Respaldo por transcripción activado.")
 
     def _toggle_trace(self):
         from core.voice_settings import read_settings, save_settings
@@ -948,62 +1234,608 @@ VoiceSettingsWindow = SettingsWindow
 
 
 class VoiceCalibration:
-    """Captura muestras explícitas en una ventana independiente del chat."""
+    """Administra y prueba la voz de Zero desde el perfil seleccionado."""
 
     def __init__(self, root):
-        from core.voice_profile import MAX_SAMPLES, load_profile
+        from tkinter import ttk
 
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Calibrar voz")
-        self.window.resizable(False, False)
+        self.window.geometry("900x600")
+        self.window.minsize(765, 550)
         self.window.attributes("-topmost", True)
-        self.window.configure(bg=PANEL)
-        self.events = queue.SimpleQueue()
-        panel = tk.Frame(self.window, bg=PANEL, padx=26, pady=24)
-        panel.pack()
-        tk.Label(panel, text="Calibra tu voz", bg=PANEL, fg=TEXT,
-                 font=("Segoe UI", 18, "bold"), anchor="w").pack(fill="x")
-        tk.Label(panel, text="Presiona y di «Oye Zero» cuando aparezca el aviso.",
-                 bg=PANEL, fg=MUTED, font=("Segoe UI", 10), anchor="w").pack(fill="x", pady=(5, 14))
-        count = len(load_profile())
-        self.status = tk.Label(panel, text=f"Muestras guardadas: {count}/{MAX_SAMPLES}",
-                               bg=PANEL, fg=MUTED, font=("Segoe UI", 10), wraplength=310,
-                               height=3, justify="left", anchor="w")
-        self.status.pack(fill="x", pady=(0, 8))
-        buttons = tk.Frame(panel, bg=PANEL)
-        buttons.pack(anchor="w")
-        self.button = tk.Button(buttons, text="Grabar muestra", command=self._record,
-                                bg=CYAN, fg=BG, activebackground=TEXT, activeforeground=BG,
-                                relief="flat", padx=14, pady=6, font=("Segoe UI", 10, "bold"))
-        self.button.pack(side="left")
-        self.test_button = tk.Button(buttons, text="Probar activación", command=self._test_wake,
-                                     bg=SURFACE, fg=TEXT, activebackground=BORDER, activeforeground=TEXT,
-                                     relief="flat", padx=12, pady=6, font=("Segoe UI", 10, "bold"))
+        self.window.configure(bg=BG)
+        self.selected = None
+        self.profiles = {}
+        from core.voice_intent import OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS
+
+        self.pending_profiles = {OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS}
+        self.profile_rows = {}
+        self.busy = False
+        self.sample_index = 0
+        self.chart_mode = tk.StringVar(master=self.window, value="Mapa de calor")
+
+        sidebar = tk.Frame(self.window, bg=PANEL, width=230)
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+        tk.Label(sidebar, text="Calibrar voz", bg=PANEL, fg=TEXT,
+                 font=(DISPLAY_FONT, 19)).pack(anchor="w", padx=20, pady=(22, 16))
+        tk.Label(sidebar, text="PERFILES", bg=PANEL, fg=MUTED,
+                 font=(MONO_FONT, 9, "bold")).pack(anchor="w", padx=20, pady=(0, 8))
+        style = editor_theme(self.window)
+        style_caption(self.window)
+        if "VoiceProfiles.field" not in style.element_names():
+            style.element_create("VoiceProfiles.field", "from", "clam", "Treeview.field")
+        style.layout("VoiceProfiles.Treeview", [("VoiceProfiles.field", {
+            "sticky": "nswe",
+            "children": [("Treeview.treearea", {"sticky": "nswe"})],
+        })])
+        style.configure("VoiceProfiles.Treeview", background=PANEL, fieldbackground=PANEL,
+                        foreground=TEXT, rowheight=38, font=("Segoe UI", 10), borderwidth=0,
+                        bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL)
+        style.map("VoiceProfiles.Treeview", background=[("selected", SURFACE)],
+                  foreground=[("selected", SIGNAL)])
+        profile_items = tk.Frame(sidebar, bg=PANEL)
+        self.profile_list = ttk.Treeview(
+            profile_items, style="VoiceProfiles.Treeview", show="tree", selectmode="browse",
+        )
+        self.profile_list.column("#0", width=205, minwidth=0)
+        self.profile_list.bind("<<TreeviewSelect>>", self._select_profile)
+        self.add_button = self._button(sidebar, "+ Añadir orden", self._add_profile)
+        self.add_button.pack(side="bottom", fill="x", padx=16, pady=18)
+        profile_items.pack(fill="both", expand=True, padx=10)
+        self.profile_scroll = ttk.Scrollbar(profile_items, style="Zero.Vertical.TScrollbar", command=self.profile_list.yview)
+        self.profile_list.configure(yscrollcommand=self._scroll_profiles)
+        self.profile_list.pack(side="left", fill="both", expand=True)
+
+        detail = tk.Frame(self.window, bg=BG, padx=26, pady=22)
+        detail.pack(side="left", fill="both", expand=True)
+        self.profile_kind = tk.Label(detail, bg=BG, fg=SIGNAL, font=("Segoe UI", 9, "bold"))
+        self.profile_kind.pack(anchor="w")
+        self.title = tk.Label(detail, bg=BG, fg=TEXT, font=(DISPLAY_FONT, 27), anchor="w")
+        self.title.pack(fill="x", pady=(2, 2))
+        self.detail = tk.Label(detail, bg=BG, fg=MUTED, wraplength=465, justify="left", anchor="w")
+        self.detail.pack(fill="x", pady=(0, 12))
+
+        actions = tk.Frame(detail, bg=BG)
+        actions.pack(fill="x")
+        self.record_button = self._button(actions, "Grabar muestra", self._record_selected, primary=True)
+        self.record_button.pack(side="left")
+        self.test_button = self._button(actions, "Probar reconocimiento", self._test_selected)
         self.test_button.pack(side="left", padx=(8, 0))
-        self.command_button = tk.Button(panel, text="Probar orden", command=self._test_command,
-                                        bg=SURFACE, fg=TEXT, relief="flat", padx=12, pady=6)
-        self.command_button.pack(anchor="w", pady=(8, 0))
-        self.window.after(60, self._drain)
+        self.more_button = tk.Menubutton(
+            actions, text="Más ▾", bg=SURFACE, fg=TEXT, activebackground=BORDER,
+            activeforeground=TEXT, font=("Segoe UI", 10), relief="flat", padx=12, pady=8,
+        )
+        self.more_button.pack(side="left", padx=(8, 0))
+        self.more_menu = tk.Menu(self.more_button, tearoff=False)
+        self.more_button.configure(menu=self.more_menu)
+
+        feedback = tk.Frame(detail, bg=PANEL, padx=12, pady=4)
+        feedback.pack(fill="x", pady=(10, 14))
+        self.status = tk.Label(feedback, bg=PANEL, fg=MUTED, height=2, wraplength=445,
+                               justify="left", anchor="w")
+        self.status.pack(fill="x")
+
+        preview = tk.Frame(detail, bg=PANEL, padx=14, pady=12)
+        preview.pack(fill="both", expand=True)
+        chart_header = tk.Frame(preview, bg=PANEL)
+        chart_header.pack(fill="x", pady=(0, 8))
+        tk.Label(chart_header, text="Muestras guardadas", bg=PANEL, fg=TEXT,
+                 font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.sample_picker = tk.Menubutton(
+            chart_header, bg=SURFACE, fg=TEXT, disabledforeground=MUTED,
+            activebackground=BORDER, activeforeground=TEXT,
+            font=("Segoe UI", 9), relief="flat", padx=10, pady=5,
+        )
+        self.sample_picker.pack(side="right")
+        mode_picker = tk.Menubutton(chart_header, textvariable=self.chart_mode, bg=SURFACE, fg=TEXT,
+                                    activebackground=BORDER, activeforeground=TEXT, relief="flat",
+                                    font=("Segoe UI", 9), padx=10, pady=5)
+        mode_menu = tk.Menu(mode_picker, tearoff=False)
+        for mode in ("Mapa de calor", "Onda del perfil"):
+            mode_menu.add_radiobutton(label=mode, variable=self.chart_mode, value=mode,
+                                     command=lambda: self._set_sample(self.sample_index))
+        mode_picker.configure(menu=mode_menu)
+        mode_picker.pack(side="right", padx=(0, 8))
+        self.remove_sample_button = self._button(chart_header, "Eliminar toma…", self._delete_sample)
+        self.remove_sample_button.pack(side="right", padx=(0, 8))
+        self.sample_menu = tk.Menu(self.sample_picker, tearoff=False)
+        self.sample_picker.configure(menu=self.sample_menu)
+        self.chart = tk.Canvas(preview, height=147, bg=BG, highlightthickness=0)
+        self.chart.pack(fill="both", expand=True)
+        self.chart.bind("<Configure>", lambda _event: self._draw_sample())
+        chart_axis = tk.Frame(preview, bg=PANEL)
+        chart_axis.pack(fill="x", pady=(5, 0))
+        tk.Label(chart_axis, text="Inicio", bg=PANEL, fg=MUTED).pack(side="left")
+        self.sample_axis = tk.Label(chart_axis, bg=PANEL, fg=MUTED)
+        self.sample_axis.pack(side="left", expand=True)
+        tk.Label(chart_axis, text="Fin", bg=PANEL, fg=MUTED).pack(side="right")
+
+        self._reload_profiles()
+        self._show_profile(None)
         self.window.lift()
-        self.button.focus_force()
+        self.profile_list.focus_set()
 
-    def _set_buttons(self, enabled):
-        for button in (self.button, self.test_button, self.command_button):
-            button.configure(state="normal" if enabled else "disabled")
+    @staticmethod
+    def _button(parent, text, command, *, primary=False):
+        return tk.Button(
+            parent, text=text, command=command, bg=ACCENT if primary else SURFACE,
+            fg=BG if primary else TEXT, activebackground=TEXT if primary else BORDER,
+            activeforeground=BG if primary else TEXT, disabledforeground=MUTED,
+            font=("Segoe UI", 10, "bold" if primary else "normal"),
+            relief="flat", padx=13, pady=7, takefocus=True,
+        )
 
-    def _test_wake(self):
-        self._run_diagnostic("wake")
+    @staticmethod
+    def _profile_name(command):
+        from core.voice_intent import (
+            DISCORD_CALL, OPEN_NETFLIX_MESSI, PLAY_OPERA_MUSIC, SHUTDOWN_CANCEL, SHUTDOWN_CONFIRM, STOP_DISCORD_SHARE,
+            WINDOWS_SHUTDOWN, display_name,
+        )
 
-    def _test_command(self):
-        self._run_diagnostic("command")
+        if command is None:
+            return "Oye Zero"
+        if command == "configuracion":
+            return "Configuración"
+        if command == DISCORD_CALL:
+            return "Llamada disco"
+        if command == OPEN_NETFLIX_MESSI:
+            return "Abrir Netflix · Messi"
+        if command == PLAY_OPERA_MUSIC:
+            return "Pon música"
+        if command == STOP_DISCORD_SHARE:
+            return "Corta directo (muestras anteriores)"
+        if command in {WINDOWS_SHUTDOWN, SHUTDOWN_CONFIRM, SHUTDOWN_CANCEL}:
+            return {WINDOWS_SHUTDOWN: "Apagar la PC", SHUTDOWN_CONFIRM: "Sí", SHUTDOWN_CANCEL: "No"}[command]
+        if command.startswith(f"{DISCORD_CALL} en "):
+            return f"Llamada a {command.split()[-1].title()}"
+        if command.startswith("ejecuta tas "):
+            return next((label for label, action in voice_tas_actions().items() if action == command),
+                        "Secuencia TAS eliminada")
+        if command.startswith("abre "):
+            target = command.removeprefix("abre ")
+            label = display_name(target)
+            if label == target and not target.startswith(("http://", "https://")):
+                label = " ".join(word.upper() if word in {"obs", "vlc"} else word.capitalize()
+                                 for word in target.split())
+            return f"Abrir {label}"
+        return command[:1].upper() + command[1:]
 
-    def _run_diagnostic(self, mode):
-        from core.voice_profile import WAKE_DIAGNOSTIC
+    @staticmethod
+    def _profile_group(command):
+        from core.voice_intent import (
+            DISCORD_CALL, DISCORD_CALL_CONTROLS, DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE,
+            DISCORD_LEGACY_MIC, OPEN_NETFLIX_MESSI, PLAY_EXPLOSION, PLAY_OPERA_MUSIC,
+            SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
+        )
 
-        self._set_buttons(False)
-        prompt = "Di una orden, por ejemplo «Abre Discord»." if mode == "command" else "Di «Hola», «Hola Zero» u «Oye Zero» una vez."
-        self.status.configure(text=prompt, fg=CYAN)
-        WAKE_DIAGNOSTIC.start(mode)
+        if command is None:
+            return ("Zero",)
+        if command in DISCORD_STOP_SHARE_PHRASES:
+            return ("Discord", "Detener directo")
+        if command in DISCORD_CALL_CONTROLS:
+            return ("Discord",) if DISCORD_CALL_CONTROLS[command] == "leave" else ("Discord", "Micrófono")
+        if command in DISCORD_LEGACY_MIC:
+            return ("Discord", "Micrófono")
+        if command in WINDOWS_DEVICE_COMMANDS:
+            device, _ = WINDOWS_DEVICE_COMMANDS[command]
+            return ("Windows", "Webcam externa" if device == "camera" else "Micrófono")
+        if command == WINDOWS_SHUTDOWN or command in SHUTDOWN_ANSWERS:
+            return ("Windows", "Apagado")
+        if command.startswith(f"{DISCORD_CALL} en "):
+            return ("Discord", "Elegir canal")
+        if command in {DISCORD_CALL, OPEN_DISCORD_SHARE, "abre discord"}:
+            return ("Discord",)
+        if command in {"chat", "configuracion", "cerrar", PLAY_EXPLOSION, "que hora es", "que dia es hoy"}:
+            return ("Zero",)
+        if command in {PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI}:
+            return ("Opera",)
+        followups = {
+            "abre una herramienta": "Herramientas",
+            "abre un sitio": "Sitios web",
+            "abre un navegador": "Navegadores",
+        }
+        for parent, group in followups.items():
+            if command == parent or command in FOLLOWUP_CHOICES[parent][1].values():
+                return (group,)
+        if command.startswith("ejecuta tas "):
+            return ("Secuencias TAS",)
+        if command == "abre steam" or command.startswith("juega a "):
+            return ("Steam",)
+        if command in {"abre descargas", "abre documentos", "abre escritorio",
+                       "abre imagenes", "abre videos", "abre capturas"}:
+            return ("Carpetas",)
+        if command.startswith("abre "):
+            return ("Aplicaciones",)
+        return ("Otras órdenes",)
+
+    def _reload_profiles(self):
+        from core.voice_acoustic import load_profiles
+        from core.voice_intent import (
+            CLOSE_POPUP, DISCORD_CALL, DISCORD_CALL_CONTROLS, DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, STOP_DISCORD_SHARE,
+            OPEN_NETFLIX_MESSI, PLAY_EXPLOSION, PLAY_OPERA_MUSIC, SHUTDOWN_ANSWERS,
+            WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
+        )
+        from core.voice_profile import load_profile
+
+        self.profiles = load_profiles()
+        self.wake_samples = load_profile()
+        stop_profiles = DISCORD_STOP_SHARE_PHRASES - {STOP_DISCORD_SHARE}
+        choices = self.profiles.keys() | self.pending_profiles | stop_profiles | {None, CLOSE_POPUP, PLAY_EXPLOSION}
+        choices.update({PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI})
+        choices.update(DISCORD_CALL_CONTROLS)
+        choices.update(WINDOWS_DEVICE_COMMANDS)
+        choices.update(SHUTDOWN_ANSWERS | {WINDOWS_SHUTDOWN})
+        choices.update(FOLLOWUP_CHOICES[DISCORD_CALL][1].values())
+        if set(self.profile_rows.values()) == choices:
+            return
+        self.profile_list.delete(*self.profile_list.get_children())
+        self.profile_rows.clear()
+        branches = {(): ""}
+        for command in sorted(choices, key=lambda item: (self._profile_group(item), self._profile_name(item).casefold())):
+            path = self._profile_group(command)
+            for depth in range(1, len(path) + 1):
+                branch = path[:depth]
+                if branch not in branches:
+                    branches[branch] = self.profile_list.insert(
+                        branches[branch[:-1]], "end", text=branch[-1], open=True,
+                    )
+            row = self.profile_list.insert(branches[path], "end", text=self._profile_name(command))
+            self.profile_rows[row] = command
+
+    def _scroll_profiles(self, start, end):
+        self.profile_scroll.set(start, end)
+        if float(start) > 0 or float(end) < 1:
+            self.profile_scroll.pack(side="right", fill="y")
+        else:
+            self.profile_scroll.pack_forget()
+
+    def _select_profile(self, _event=None):
+        rows = self.profile_list.selection()
+        if not rows or rows[0] not in self.profile_rows:
+            return
+        selected = self.profile_rows[rows[0]]
+        if selected == self.selected:
+            return
+        if self.busy:
+            row = next(row for row, value in self.profile_rows.items() if value == self.selected)
+            self.profile_list.selection_set(row)
+        else:
+            self._show_profile(selected)
+
+    def open_command(self, command):
+        if self.busy:
+            return
+        self.pending_profiles.add(command)
+        self._reload_profiles()
+        self._show_profile(command)
+
+    def _show_profile(self, command):
+        self.selected = command
+        row = next(row for row, value in self.profile_rows.items() if value == command)
+        self.profile_list.selection_set(row)
+        self.profile_list.focus(row)
+        self.profile_list.see(row)
+        self.title.configure(text=self._profile_name(command))
+        self.profile_kind.configure(text="ACTIVACIÓN" if command is None else "ORDEN ACÚSTICA")
+        self.status.configure(
+            text="La prueba compara tu voz sin ejecutar ninguna acción.",
+            fg=MUTED,
+        )
+        self.sample_index = 0
+        self._refresh()
+
+    def _refresh(self):
+        from core.voice_acoustic import REQUIRED_SAMPLES
+        from core.voice_intent import DISCORD_CALL, DISCORD_STOP_SHARE_PHRASES, SHUTDOWN_ANSWERS, WINDOWS_SHUTDOWN
+        from core.wake_word import LISTENER_STATUS
+
+        selected = self.selected
+        if selected is None:
+            samples = self.wake_samples
+            minimum = 2
+        else:
+            profile = self.profiles.get(selected)
+            samples = profile["bands"] if profile is not None else ()
+            minimum = REQUIRED_SAMPLES
+        self.displayed_samples = samples
+        count = len(samples)
+        ready = count >= minimum
+        if selected is None:
+            hint = "Di «Oye Zero» para que Zero empiece a escuchar."
+        elif selected in DISCORD_STOP_SHARE_PHRASES:
+            hint = f"Graba «{selected}» para detener el directo."
+        elif selected.startswith(f"{DISCORD_CALL} en "):
+            hint = f"Graba «{selected.split()[-1].title()}» para elegir este canal."
+        elif selected in SHUTDOWN_ANSWERS:
+            hint = f"Graba solo «{self._profile_name(selected)}». Se usa al confirmar el apagado."
+        elif selected == WINDOWS_SHUTDOWN:
+            hint = "Graba «apagar la PC» o «apagar». Zero te pedirá confirmación."
+        else:
+            hint = "Graba la frase corta que quieras usar para esta orden."
+        summary = "Listo para probar" if ready else f"Se necesitan {minimum} muestras para probar"
+        input_name = "USB PnP" if LISTENER_STATUS.get("usb_pnp") else "habitual"
+        hint = f"{hint}\nEntrada de Zero: {input_name}."
+        self.detail.configure(text=f"{hint}\n{count} muestras · {summary}")
+
+        self.add_button.configure(state="disabled" if self.busy else "normal")
+        self.record_button.configure(state="disabled" if self.busy else "normal")
+        self.test_button.configure(state="normal" if ready and not self.busy else "disabled")
+        self.more_button.configure(state="disabled" if self.busy else "normal")
+        self.profile_list.state(["disabled"] if self.busy else ["!disabled"])
+        self.more_menu.delete(0, "end")
+        self.more_menu.add_command(label="Diagnóstico con transcripción", command=self._test_transcription)
+        use_pnp = not LISTENER_STATUS.get("usb_pnp", False)
+        self.more_menu.add_command(
+            label="Calibrar con USB PnP" if use_pnp else "Volver a la entrada habitual",
+            command=lambda: self._select_calibration_input(use_pnp),
+        )
+        self.more_menu.add_separator()
+        self.more_menu.add_command(
+            label="Borrar muestras de este perfil…", command=self._clear_acoustic,
+            state="normal" if count else "disabled",
+        )
+
+        self.sample_menu.delete(0, "end")
+        self.sample_menu.add_command(label="Promedio", command=lambda: self._set_sample(0))
+        for index in range(1, count + 1):
+            self.sample_menu.add_command(label=f"Muestra {index}", command=lambda i=index: self._set_sample(i))
+        self.sample_picker.configure(state="normal" if count else "disabled")
+        self._set_sample(min(self.sample_index, count))
+
+    def _set_sample(self, index):
+        self.sample_index = index
+        label = f"Muestra {index}" if index else "Promedio"
+        self.sample_picker.configure(text=f"{label} ▾")
+        self.remove_sample_button.configure(state="normal" if index and not self.busy else "disabled")
+        axis = "Bandas de frecuencia" if self.selected is None else "Coeficientes acústicos"
+        self.sample_axis.configure(text="Magnitud acústica normalizada" if self.chart_mode.get() == "Onda del perfil" else axis)
+        self._draw_sample()
+
+    def _draw_sample(self):
+        chart = self.chart
+        chart.delete("all")
+        width, height = chart.winfo_width(), chart.winfo_height()
+        samples = self.displayed_samples
+        if not len(samples):
+            chart.create_text(width / 2, height / 2, fill=MUTED,
+                              text="Graba una muestra para verla aquí.", width=max(150, width - 20))
+            return
+        matrix = samples[self.sample_index - 1] if self.sample_index else samples.mean(axis=0)
+        frames, bands = matrix.shape
+        if self.chart_mode.get() == "Onda del perfil":
+            from numpy import abs as magnitude
+
+            # El perfil guarda coeficientes, no PCM. La curva resume su magnitud por tramo.
+            envelope = magnitude(matrix.astype(float)).mean(axis=1) / 127
+            midline = height / 2
+            chart.create_line(0, midline, width, midline, fill=BORDER)
+            for direction in (-1, 1):
+                points = [
+                    coordinate
+                    for index, amount in enumerate(envelope)
+                    for coordinate in (index * width / (frames - 1), midline + direction * midline * amount)
+                ]
+                chart.create_line(*points, fill=SIGNAL, width=2)
+            return
+        dx, dy = width / frames, height / bands
+        for frame, values in enumerate(matrix):
+            for band, value in enumerate(values):
+                strength = abs(float(value)) / 127
+                tint = (187, 255, 102) if value >= 0 else (39, 186, 149)
+                rgb = tuple(round(base + strength * (top - base))
+                            for base, top in zip((11, 13, 13), tint))
+                y = (bands - 1 - band) * dy
+                chart.create_rectangle(frame * dx, y, (frame + 1) * dx, y + dy,
+                                       fill="#%02x%02x%02x" % rgb, outline="")
+
+    def _add_profile(self):
+        from tkinter import ttk
+
+        from core.voice_intent import DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES
+        from core.wake_word import editable_commands, resolve_voice_action
+        from tools.apps import installed_voice_names
+
+        named_actions = voice_tas_actions()
+        for parent, (_, choices) in FOLLOWUP_CHOICES.items():
+            title = self._profile_name(parent)
+            options = {f"{title} · Preguntar las opciones": parent}
+            for child in dict.fromkeys(choices.values()):
+                label = next(label for label, command in choices.items() if command == child)
+                options[f"{label.capitalize()} · {title}"] = child
+            named_actions.update(options)
+        try:
+            apps, games = installed_voice_names()
+        except OSError:
+            apps, games = (), ()
+        catalog = sorted({
+            *editable_commands(), *named_actions,
+            *(f"abre {name}" for name in apps),
+            *(f"juega a {title} en Steam" for title in games),
+        }, key=str.casefold)
+        groups = {}
+        for label in catalog:
+            target = named_actions.get(label, label)
+            path = self._profile_group(resolve_voice_action(target) or target)
+            for depth in range(1, len(path) + 1):
+                groups.setdefault(" › ".join(path[:depth]), {})[label] = target
+        groups = dict(sorted(groups.items()))
+
+        dialog = tk.Toplevel(self.window)
+        dialog.title("Zero · Añadir orden")
+        style_caption(dialog)
+        dialog.transient(self.window)
+        dialog.configure(bg=PANEL)
+        dialog.resizable(False, False)
+        content = tk.Frame(dialog, bg=PANEL, padx=20, pady=18)
+        content.pack(fill="both", expand=True)
+        tk.Label(content, text="Añadir orden", bg=PANEL, fg=TEXT,
+                 font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        tk.Label(content, text="Busca una orden o escribe una que Zero entienda.",
+                 bg=PANEL, fg=MUTED).pack(anchor="w", pady=(2, 8))
+        tk.Label(content, text="Acción padre", bg=PANEL, fg=MUTED).pack(anchor="w")
+        group = ttk.Combobox(content, state="readonly", style="Zero.TCombobox",
+                             values=("Todas las órdenes", *groups))
+        group.current(0)
+        group.pack(fill="x", pady=(2, 8))
+        query = tk.StringVar(master=dialog)
+        entry = tk.Entry(content, textvariable=query, bg=SURFACE, fg=TEXT, insertbackground=TEXT,
+                         highlightbackground=BORDER, highlightcolor=SIGNAL, highlightthickness=1,
+                         relief="flat", width=47, font=("Segoe UI", 11))
+        entry.pack(fill="x", ipady=6)
+        results = tk.Listbox(content, height=7, bg=BG, fg=TEXT, selectbackground=SURFACE,
+                             selectforeground=SIGNAL, exportselection=False, relief="flat",
+                             highlightthickness=0, font=("Segoe UI", 10))
+        results.pack(fill="x", pady=(8, 0))
+        error = tk.Label(content, bg=PANEL, fg=ERROR_COLOR, anchor="w", height=2, wraplength=340)
+        error.pack(fill="x")
+
+        def filter_catalog(*_):
+            text = query.get().strip().casefold()
+            results.delete(0, "end")
+            for label in groups.get(group.get(), catalog):
+                if all(word in label.casefold() for word in text.split()):
+                    results.insert("end", label)
+            error.configure(text="")
+
+        def add(_event=None):
+            indices = results.curselection()
+            label = results.get(indices[0]) if indices else query.get().strip()
+            target = named_actions.get(label, label)
+            phrase = target.strip().casefold()
+            command = phrase if phrase in DISCORD_STOP_SHARE_PHRASES else resolve_voice_action(target)
+            if command is None:
+                error.configure(text="Selecciona una orden de la lista o escribe una orden válida.")
+                return
+            dialog.destroy()
+            self.open_command(command)
+            self.record_button.focus_set()
+
+        def select_group(_event):
+            query.set("")
+
+        group.bind("<<ComboboxSelected>>", select_group)
+        query.trace_add("write", filter_catalog)
+        filter_catalog()
+        self._button(content, "Añadir", add, primary=True).pack(side="right")
+        self._button(content, "Cancelar", dialog.destroy).pack(side="right", padx=(0, 8))
+        dialog.bind("<Return>", add)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        results.bind("<Double-Button-1>", add)
+        dialog.grab_set()
+        entry.focus_set()
+
+    def _delete_sample(self):
+        from tkinter import messagebox
+
+        from core import voice_acoustic, voice_profile
+
+        index, target = self.sample_index, self.selected
+        if not index or self.busy:
+            return
+        if not messagebox.askyesno(
+            "Eliminar toma", f"¿Eliminar la muestra {index} de «{self._profile_name(target)}»?",
+            parent=self.window,
+        ):
+            return
+        try:
+            if target is None:
+                voice_profile.delete_sample(index - 1)
+            else:
+                voice_acoustic.delete_sample(target, index - 1)
+        except (OSError, ValueError) as exc:
+            self._finish(f"No pude eliminar la toma. {exc}", False)
+            return
+        if target is not None:
+            self.pending_profiles.add(target)
+        self._finish(f"Muestra {index} eliminada.", True)
+
+    def _clear_acoustic(self):
+        from tkinter import messagebox
+
+        from core.voice_acoustic import clear_samples
+        from core.voice_profile import clear_wake_samples
+
+        target = self.selected
+        if not messagebox.askyesno("Borrar muestras", f"¿Borrar las muestras de «{self._profile_name(target)}»?",
+                                   parent=self.window):
+            return
+        try:
+            if target is None:
+                clear_wake_samples()
+            else:
+                clear_samples(target)
+        except OSError:
+            self.status.configure(text="No pude borrar las muestras.", fg=ERROR_COLOR)
+            return
+        if target is not None:
+            self.pending_profiles.add(target)
+        self._finish("Muestras borradas.", True)
+
+    def _record_selected(self):
+        if self.selected is None:
+            self._run_diagnostic("wake_record", "Di «Oye Zero» una vez.")
+        else:
+            self._run_diagnostic("acoustic_record", "Di una vez la frase que quieras guardar.")
+
+    def _select_calibration_input(self, usb_pnp):
+        from core.wake_word import switch_listener_input
+
+        if not self._begin("Cambiando la entrada de Zero…"):
+            return
+        result = queue.SimpleQueue()
+
+        def worker():
+            try:
+                switch_listener_input(usb_pnp=usb_pnp)
+                result.put((f"Entrada de Zero: {'USB PnP' if usb_pnp else 'habitual'}.", True))
+            except Exception as exc:
+                result.put((f"No pude cambiar la entrada de Zero: {exc}", False))
+
+        def check():
+            try:
+                self._finish(*result.get_nowait())
+            except queue.Empty:
+                self.window.after(100, check)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.window.after(100, check)
+
+    def _test_selected(self):
+        if self.selected is None:
+            self._run_diagnostic("wake_acoustic", "Di «Oye Zero» una vez.")
+        else:
+            self._run_diagnostic("acoustic_test", "Di una vez la frase que grabaste para esta orden.")
+
+    def _test_transcription(self):
+        if self.selected is None:
+            self._run_diagnostic("wake", "Di «Oye Zero» para probar la activación completa.")
+        else:
+            self._run_diagnostic("command", "Di la orden completa para comprobar cómo la transcribe Zero.")
+
+    def _begin(self, prompt):
+        if self.busy:
+            return False
+        self.busy = True
+        self.status.configure(text=prompt, fg=SIGNAL)
+        self._refresh()
+        return True
+
+    def _finish(self, message, success):
+        self.busy = False
+        self._reload_profiles()
+        self._refresh()
+        self.status.configure(text=message, fg=SIGNAL if success else ERROR_COLOR)
+
+    def _run_diagnostic(self, mode, prompt):
+        from core.voice_profile import WAKE_DIAGNOSTIC, wake_threshold
+        from core.wake_word import LISTENER_STATUS
+
+        if not self._begin(prompt):
+            return
+        WAKE_DIAGNOSTIC.start(mode, self.selected, threshold=wake_threshold(usb_pnp=LISTENER_STATUS.get("usb_pnp", False)))
+        device = LISTENER_STATUS["device"] or "entrada sin confirmar"
 
         def check():
             result = WAKE_DIAGNOSTIC.poll()
@@ -1011,49 +1843,10 @@ class VoiceCalibration:
                 self.window.after(120, check)
                 return
             code, message = result
-            detected = code == "detectada"
-            self.status.configure(text=message, fg=CYAN if detected else ERROR_COLOR)
-            self._set_buttons(True)
-            log(f"Prueba de activación: {code}. {message}")
-            sound("success" if detected else "error")
+            self._finish(message, code == "detectada")
+            log(f"Calibración de voz: {code}. {message} Entrada: {device}.")
 
         self.window.after(120, check)
-
-    def _record(self):
-        from core.voice_profile import CALIBRATING, capture_sample
-
-        if CALIBRATING.is_set():
-            self.status.configure(text="Ya hay una muestra en curso.", fg=MUTED)
-            return
-        CALIBRATING.set()
-        self._set_buttons(False)
-        self.status.configure(text="Preparando el micrófono…", fg=MUTED)
-
-        def worker():
-            try:
-                success, message = capture_sample(lambda: self.events.put(("recording", None)))
-            except Exception as exc:
-                log(f"Calibración de voz: {exc}")
-                success, message = False, "No pude acceder al micrófono o al perfil. Inténtalo otra vez."
-            finally:
-                CALIBRATING.clear()
-            self.events.put(("result", (success, message)))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _drain(self):
-        try:
-            while True:
-                kind, payload = self.events.get_nowait()
-                if kind == "recording":
-                    self.status.configure(text="Ahora di «Oye Zero».", fg=CYAN)
-                else:
-                    success, message = payload
-                    self.status.configure(text=message, fg=CYAN if success else ERROR_COLOR)
-                    self._set_buttons(True)
-                    sound("success" if success else "error")
-        except queue.Empty:
-            self.window.after(60, self._drain)
 
 
 class DiscordTASEditor:
@@ -1087,7 +1880,7 @@ class DiscordTASEditor:
             self.labels[step] = label
             self._refresh(step)
             button = tk.Button(row, text="Marcar", command=lambda key=step: self._mark(key),
-                               bg=CYAN, fg=BG, relief="flat", padx=9)
+                               bg=SIGNAL, fg=BG, relief="flat", padx=9)
             button.pack(side="right")
             self.controls.append(button)
         self.status = tk.Label(panel, text="Guarda el servidor y al menos un canal para activar el TAS.",
@@ -1102,7 +1895,7 @@ class DiscordTASEditor:
 
     def _refresh(self, step):
         saved = step in self.points
-        self.labels[step].configure(text="Guardado" if saved else "Sin marcar", fg=CYAN if saved else MUTED)
+        self.labels[step].configure(text="Guardado" if saved else "Sin marcar", fg=SIGNAL if saved else MUTED)
 
     def _mark(self, step):
         from core.discord_routine import _discord_window
@@ -1113,7 +1906,7 @@ class DiscordTASEditor:
 
         def countdown(seconds):
             if seconds:
-                self.status.configure(text=f"Coloca el cursor sobre {step.title()}… {seconds}", fg=CYAN)
+                self.status.configure(text=f"Coloca el cursor sobre {step.title()}… {seconds}", fg=SIGNAL)
                 self.window.after(1000, lambda: countdown(seconds - 1))
                 return
             try:
@@ -1130,7 +1923,7 @@ class DiscordTASEditor:
                 save_points(updated)
                 self.points = updated
                 self._refresh(step)
-                self.status.configure(text=f"Punto de {step.title()} guardado.", fg=CYAN)
+                self.status.configure(text=f"Punto de {step.title()} guardado.", fg=SIGNAL)
                 sound("success")
             except Exception as exc:
                 self.status.configure(text=str(exc), fg=ERROR_COLOR)
@@ -1157,7 +1950,7 @@ class DiscordTASEditor:
         except Exception as exc:
             self.status.configure(text=str(exc), fg=ERROR_COLOR)
         else:
-            self.status.configure(text=f"El punto de {channel.title()} coincide. No se hizo clic.", fg=CYAN)
+            self.status.configure(text=f"El punto de {channel.title()} coincide. No se hizo clic.", fg=SIGNAL)
 
 
 TRACE_PREFIX = "Voz ["
@@ -1303,6 +2096,7 @@ class ZeroChat:
         self.text_prompt = None
         self.text_prompt_deadline = 0.0
         self.voice_prompt = None
+        self._shutdown_confirmation_until = 0.0
         self.phase = ""
         self.drag_offset = (0, 0)
 
@@ -1310,9 +2104,8 @@ class ZeroChat:
         self.voice_session = threading.Event()
         self.voice_level = 0.0
         self.voice_popup = VoicePopup(
-            root, self._show_window, self._close_voice_session,
+            root, self._close_voice_session,
             lambda: self.voice_level if self.voice_session.is_set() else 0.0,
-            self._show_settings,
         )
         self._install_hotkey()
         self.root.after(40, self._drain)
@@ -1325,8 +2118,11 @@ class ZeroChat:
         self.root.overrideredirect(os.getenv("ZERO_WINDOWED") != "1")
         self.root.attributes("-topmost", True)
         self.root.configure(bg=BG)
+        editor_theme(self.root)
+        if not self.root.overrideredirect():
+            style_caption(self.root)
 
-        width, height = 464, 598
+        width, height = 492, 620
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
         self.home_x = screen_w - width - 40
@@ -1341,25 +2137,27 @@ class ZeroChat:
         shell = tk.Frame(self.root, bg=BG, highlightbackground=BORDER, highlightthickness=1)
         shell.pack(fill="both", expand=True)
 
-        header = tk.Frame(shell, bg=PANEL, height=62)
+        header = tk.Frame(shell, bg=PANEL, height=75)
         header.pack(fill="x")
         header.pack_propagate(False)
 
-        mark = tk.Canvas(header, width=36, height=32, bg=PANEL, highlightthickness=0)
-        mark.pack(side="left", padx=(16, 10))
+        mark = tk.Canvas(header, width=44, height=44, bg=PANEL, highlightthickness=0)
+        mark.pack(side="left", padx=(18, 11))
         paint_mark(mark)
-        title = tk.Label(
-            header, text="ZERO", bg=PANEL, fg=TEXT,
-            font=tkfont.Font(family="Segoe UI Semibold", size=19),
-        )
-        title.pack(side="left")
+        identity = tk.Frame(header, bg=PANEL)
+        identity.pack(side="left")
+        title = tk.Label(identity, text="ZERO", bg=PANEL, fg=TEXT, font=(DISPLAY_FONT, 23), padx=0, pady=0)
+        title.pack(anchor="w")
+        section = tk.Label(identity, text="Chat de escritorio", bg=PANEL, fg=MUTED,
+                           font=(MONO_FONT, 8), padx=0, pady=0)
+        section.pack(anchor="w")
 
         self.root.protocol("WM_DELETE_WINDOW", self._hide_window)
-        self.close_button = IconButton(header, paint_close, self._hide_window, hover=MAGENTA)
+        self.close_button = IconButton(header, paint_close, self._hide_window, hover=ERROR_COLOR)
         self.close_button.pack(side="right", padx=(2, 12))
         self.options_button = IconButton(header, paint_options, self._show_options)
         self.options_button.pack(side="right", padx=(2, 4))
-        self.settings_button = IconButton(header, paint_settings, self._show_settings, hover=CYAN)
+        self.settings_button = IconButton(header, paint_settings, self._show_settings, hover=SIGNAL)
         self.settings_button.pack(side="right", padx=(2, 4))
         self.options_menu = tk.Menu(
             self.root, tearoff=False, bg=PANEL, fg=TEXT,
@@ -1375,7 +2173,7 @@ class ZeroChat:
         self.options_menu.add_separator()
         self.options_menu.add_command(label="Salir de Zero", command=self.root.destroy)
 
-        for widget in (header, mark, title):
+        for widget in (header, mark, identity, title, section):
             widget.bind("<ButtonPress-1>", self._start_drag)
             widget.bind("<B1-Motion>", self._on_drag)
 
@@ -1385,32 +2183,61 @@ class ZeroChat:
         self.rule_glow = tk.Frame(rule, bg=ACCENT, width=98, height=2)
         self.rule_glow.place(x=0, y=0)
 
+        workspace = tk.Frame(shell, bg=BG)
+        workspace.pack(fill="both", expand=True)
         self.transcript = tk.Text(
-            shell, bg=BG, fg=TEXT, bd=0, wrap="word", padx=20, pady=16,
-            font=tkfont.Font(family="Segoe UI", size=10),
+            workspace, bg=BG, fg=TEXT, bd=0, wrap="word", padx=18, pady=16,
+            font=("Segoe UI", 10), selectbackground=SELECT, selectforeground=TEXT,
             insertbackground=TEXT, state="disabled", cursor="arrow",
             width=1, height=1, highlightthickness=0,
         )
-        self.transcript.pack(fill="both", expand=True)
+        scrollbar = ttk.Scrollbar(workspace, style="Zero.Vertical.TScrollbar", command=self.transcript.yview)
+
+        def scroll(start, end):
+            scrollbar.set(start, end)
+            if float(start) > 0 or float(end) < 1:
+                scrollbar.pack(side="right", fill="y", before=self.transcript)
+            else:
+                scrollbar.pack_forget()
+
+        self.transcript.configure(yscrollcommand=scroll)
+        self.transcript.pack(side="left", fill="both", expand=True)
         self.transcript.tag_configure(
-            "user", foreground=USER_COLOR, spacing1=12, spacing3=4,
-            background="#1b201a", lmargin1=12, lmargin2=12, rmargin=12,
-            font=tkfont.Font(family="Segoe UI Semibold", size=10),
+            "author_user", foreground=ACCENT, spacing1=14, spacing3=3,
+            background=USER_SURFACE, lmargin1=11, lmargin2=11, rmargin=10,
+            font=(MONO_FONT, 8, "bold"),
         )
-        self.transcript.tag_configure("assistant", foreground=TEXT, spacing1=2, spacing3=2)
+        self.transcript.tag_configure(
+            "user", foreground=USER_COLOR, spacing3=7, background=USER_SURFACE,
+            lmargin1=11, lmargin2=11, rmargin=10, font=("Segoe UI Semibold", 10),
+        )
+        self.transcript.tag_configure("author_assistant", foreground=BLUE, spacing1=15, spacing3=4,
+                                      font=(MONO_FONT, 8, "bold"))
+        self.transcript.tag_configure("assistant", foreground=TEXT, spacing2=2, spacing3=6)
         self.transcript.tag_configure("strong", font=("Segoe UI Semibold", 10))
         self.transcript.tag_configure("error", foreground=ERROR_COLOR, spacing1=4, spacing3=10)
-        self.transcript.tag_configure(
-            "system", foreground=SYSTEM_COLOR, spacing1=4, spacing3=8,
-            font=tkfont.Font(family="Segoe UI", size=8),
-        )
-        self.transcript.tag_configure("intro", foreground=TEXT, spacing1=20, spacing3=10,
-                                      font=("Segoe UI Semibold", 16))
+        self.transcript.tag_configure("system", foreground=MUTED, spacing1=4, spacing3=8,
+                                      font=("Segoe UI", 9))
         for key, color in TASK_COLORS.items():
             self.transcript.tag_configure(f"task_{key}", foreground=color, spacing1=4, spacing3=6,
                                           font=("Segoe UI", 9, "bold"))
         self.transcript.mark_set("pending", "1.0")
-        self._append("¿Qué quieres hacer?", "intro")
+
+        self.welcome = tk.Frame(workspace, bg=BG, padx=18, pady=16)
+        self.welcome.place(relwidth=1, relheight=1)
+        shortcuts = tk.Frame(self.welcome, bg=BG)
+        shortcuts.pack(side="bottom", fill="x", pady=(10, 0))
+        for index, (label, command) in enumerate((
+            ("Calibrar voz  ›", self._show_voice_calibration),
+            ("Crear secuencia  ›", self._show_tas_editor),
+        )):
+            shortcuts.columnconfigure(index, weight=1, uniform="welcome")
+            ttk.Button(shortcuts, text=label, command=command, style="Zero.TButton").grid(
+                row=0, column=index, sticky="ew", padx=(0, 5) if index == 0 else (5, 0),
+            )
+        banner = tk.Canvas(self.welcome, bg=BG, height=130, highlightthickness=0, bd=0)
+        banner.pack(fill="both", expand=True)
+        banner.bind("<Configure>", paint_chat_banner)
 
         tk.Frame(shell, bg=BORDER, height=1).pack(fill="x")
 
@@ -1419,10 +2246,11 @@ class ZeroChat:
 
         self.entry = tk.Text(
             bottom, height=2, width=1, bg=SURFACE, fg=MUTED, bd=0, wrap="word",
-            padx=12, pady=8, font=tkfont.Font(family="Segoe UI", size=10),
-            insertbackground=TEXT, highlightthickness=0, spacing1=0,
+            padx=12, pady=9, font=("Segoe UI", 11), selectbackground=SELECT, selectforeground=TEXT,
+            insertbackground=SIGNAL, highlightthickness=1, highlightbackground=BORDER,
+            highlightcolor=SIGNAL, spacing1=0,
         )
-        self.entry.pack(fill="x", padx=16, pady=(13, 6))
+        self.entry.pack(fill="x", padx=18, pady=(13, 6))
         self.entry.bind("<Return>", self._on_return)
         self.entry.bind("<Shift-Return>", lambda _event: None)
         self.entry.bind("<Key>", self._placeholder_clear)
@@ -1432,24 +2260,26 @@ class ZeroChat:
         self.entry.focus_set()
 
         actions = tk.Frame(bottom, bg=PANEL)
-        actions.pack(fill="x", padx=14, pady=(0, 10))
+        actions.pack(fill="x", padx=18, pady=(0, 9))
 
         status_box = tk.Frame(actions, bg=PANEL)
         status_box.pack(side="left", fill="x", expand=True)
 
         self.status = tk.Label(
-            status_box, text="Conectando…", bg=PANEL, fg=MUTED,
-            font=tkfont.Font(family="Segoe UI Semibold", size=9), anchor="w",
+            status_box, text="●  Conectando…", bg=PANEL, fg=MUTED,
+            font=(MONO_FONT, 8), anchor="w",
         )
         self.status.pack(anchor="w")
-        self.send_button = PillButton(actions, "Enviar", self._send)
-        self.send_button.pack(side="right", pady=4)
+        self.send_button = PillButton(actions, "Enviar", self._send, width=110, height=36)
+        self.send_button.pack(side="right", pady=3)
+        tk.Label(actions, text="Intro para enviar", bg=PANEL, fg=MUTED,
+                 font=("Segoe UI", 8)).pack(side="right", padx=(5, 11))
         self.send_button.set_enabled(False)
 
-        grip = tk.Canvas(shell, width=16, height=16, bg=BG, highlightthickness=0, bd=0,
+        grip = tk.Canvas(shell, width=16, height=16, bg=PANEL, highlightthickness=0, bd=0,
                          cursor="bottom_right_corner")
         grip.place(relx=1.0, rely=1.0, anchor="se")
-        paint_grip(grip, CYAN)
+        paint_grip(grip, SIGNAL)
         grip.bind("<B1-Motion>", self._resize)
 
     def _placeholder_clear(self, event=None) -> None:
@@ -1486,7 +2316,7 @@ class ZeroChat:
 
     def _resize(self, event) -> None:
         width = max(360, event.x_root - self.root.winfo_x())
-        height = max(320, event.y_root - self.root.winfo_y())
+        height = max(372, event.y_root - self.root.winfo_y())
         self.root.geometry(f"{width}x{height}")
 
     def _show_options(self):
@@ -1558,15 +2388,17 @@ class ZeroChat:
     def _animate_root(self, x, y, alpha, duration, on_done=None) -> None:
         self._root_anim()
         start_x, start_alpha = self._root_pose or (self.root.winfo_x(), 1.0)
+        draw_window = chat_window_painter(self.root)
 
         def paint(progress):
             current_x = start_x + (x - start_x) * progress
             current_alpha = start_alpha + (alpha - start_alpha) * progress
             self._root_pose = current_x, current_alpha
-            self.root.geometry(f"+{round(current_x)}+{y}")
-            self.root.attributes("-alpha", round(current_alpha, 3))
+            draw_window(current_x, y, current_alpha)
 
         def finish():
+            self.root.geometry(f"+{x}+{y}")
+            self.root.attributes("-alpha", alpha)
             self._root_pose = None
             if on_done is not None:
                 on_done()
@@ -1580,7 +2412,7 @@ class ZeroChat:
         if editor is not None and editor.window.winfo_exists():
             editor.window.lift()
             return
-        self._tas_editor = TASEditor(self.root, self._execute_tas_from_editor, self._show_settings)
+        self._tas_editor = TASEditor(self.root, self._execute_tas_from_editor, self._show_voice_calibration)
 
     @staticmethod
     def _execute_tas_from_editor(command, progress=None):
@@ -1619,16 +2451,19 @@ class ZeroChat:
     def _show_settings(self, command=None):
         settings = getattr(self, "_settings_window", None)
         if settings is None or not settings.window.winfo_exists():
-            settings = self._settings_window = SettingsWindow(self.root, self._show_tas_editor, self.voice_popup.set_style)
+            settings = self._settings_window = SettingsWindow(
+                self.root, self._show_tas_editor, self.voice_popup.set_style, self._show_voice_calibration,
+            )
         settings.show_voice_action(command)
 
-    def _show_voice_calibration(self):
+    def _show_voice_calibration(self, command=None):
         calibration = getattr(self, "_voice_calibration", None)
-        if calibration is not None and calibration.window.winfo_exists():
-            calibration.window.lift()
-            calibration.button.focus_force()
-            return
-        self._voice_calibration = VoiceCalibration(self.root)
+        if calibration is None or not calibration.window.winfo_exists():
+            calibration = self._voice_calibration = VoiceCalibration(self.root)
+        if command:
+            calibration.open_command(command)
+        calibration.window.lift()
+        calibration.profile_list.focus_set()
 
     def _show_health(self):
         from core.wake_word import LISTENER_STATUS
@@ -1672,30 +2507,34 @@ class ZeroChat:
                     window.after(100, poll)
 
         tk.Button(panel, text="Probar activación", command=self._show_voice_calibration,
-                  bg=CYAN, fg=BG, relief="flat", padx=12, pady=6).pack(anchor="w")
+                  bg=SIGNAL, fg=BG, relief="flat", padx=12, pady=6).pack(anchor="w")
         threading.Thread(target=worker, daemon=True).start()
         window.after(100, poll)
 
     def _show_window(self) -> None:
-        self.voice_popup.hide()
+        self._close_voice_session()
+        self.voice_popup.suspend()
         x = getattr(self, "_parked_x", self.home_x)
         y = getattr(self, "_parked_y", self.home_y)
         reopening = self._root_closing
         self._root_closing = False
         if self.root.state() == "withdrawn":
-            start_x, alpha = (x + 64, 0.0) if self._motion else (x, 1.0)
+            start_x, alpha = (x + CHAT_ENTER_OFFSET, 0.10) if self._motion else (x, 1.0)
             self._root_pose = start_x, alpha
             self.root.geometry(f"+{start_x}+{y}")
             self.root.attributes("-alpha", alpha)
             self.root.deiconify()
             self.root.lift()
-            self._animate_root(x, y, 1.0, 300)
+            self.entry.focus_force()
+            # Prepara el contenido una vez antes de empezar a mover la ventana.
+            self.root.update_idletasks()
             sound("open")
+            self._animate_root(x, y, 1.0, CHAT_ENTER_MS)
         else:
             self.root.lift()
+            self.entry.focus_force()
             if reopening:
-                self._animate_root(x, y, 1.0, 240)
-        self.entry.focus_force()
+                self._animate_root(x, y, 1.0, CHAT_ENTER_MS)
         self._start_backend()
         log("overlay mostrado")
 
@@ -1748,9 +2587,14 @@ class ZeroChat:
 
     # ------------------------------------------------------------ messages ---
     def _append(self, text: str, tag: str, links=()) -> None:
+        if self.welcome.winfo_manager():
+            self.welcome.place_forget()
         self.transcript.configure(state="normal")
-        if self.transcript.index("end-1c") != "1.0":
+        if self.transcript.index("end-1c") != "1.0" and self.transcript.get("end-2c", "end-1c") != "\n":
             self.transcript.insert("end", "\n")
+        author = {"user": "TÚ", "assistant": "ZERO"}.get(tag)
+        if author:
+            self.transcript.insert("end", f"{author}\n", f"author_{tag}")
         cursor = 0
         verified = [url for url in links if urlsplit(url).scheme in {"http", "https"}]
         if verified:
@@ -1760,6 +2604,8 @@ class ZeroChat:
                 self._insert_link(match.group(), lambda value=match.group(): self._submit(f"Abre {value}", "agent"))
                 cursor = match.end()
         self._insert_text(text[cursor:], tag)
+        if tag == "user":
+            self.transcript.insert("end", "\n", "user")
         self.transcript.configure(state="disabled")
         self.transcript.see("end")
 
@@ -1772,7 +2618,7 @@ class ZeroChat:
 
     def _insert_link(self, label, callback):
         tag = f"link_{len(self.transcript.tag_names())}"
-        self.transcript.tag_configure(tag, foreground=CYAN, underline=True)
+        self.transcript.tag_configure(tag, foreground=SIGNAL, underline=True)
         self.transcript.tag_bind(tag, "<Button-1>", lambda _event: callback())
         self.transcript.tag_bind(tag, "<Enter>", lambda _event: self.transcript.configure(cursor="hand2"))
         self.transcript.tag_bind(tag, "<Leave>", lambda _event: self.transcript.configure(cursor="arrow"))
@@ -1806,7 +2652,7 @@ class ZeroChat:
                        insertbackground=ACCENT, bd=0, padx=8, pady=7)
         note.pack(fill="x")
         note.insert("1.0", feedback.get("note", ""))
-        status = tk.Label(panel, wraplength=350, bg=PANEL, fg=CYAN)
+        status = tk.Label(panel, wraplength=350, bg=PANEL, fg=SIGNAL)
         status.pack(anchor="w", pady=6)
         actions = tk.Frame(panel, bg=PANEL)
         actions.pack(anchor="w")
@@ -1841,7 +2687,7 @@ class ZeroChat:
         ):
             tk.Button(
                 actions, text=label, command=command, bg=ACCENT if primary else SURFACE,
-                fg=BG if primary else TEXT, activebackground=CYAN, activeforeground=BG,
+                fg=BG if primary else TEXT, activebackground=SIGNAL, activeforeground=BG,
                 relief="flat", padx=8, pady=5,
             ).pack(side="left", padx=(0, 5))
         if feedback["remember"]:
@@ -1860,9 +2706,27 @@ class ZeroChat:
         if not message:
             return
 
-        from core.voice_intent import FOLLOWUP_CHOICES, discord_call_command, followup_answer, local_answer, normalize
+        from core.voice_intent import (
+            DISCORD_CALL_CONTROLS, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE, STOP_DISCORD_SHARE,
+            SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, discord_call_command, followup_answer,
+            local_answer, normalize, resolve_command,
+        )
 
         self.entry.delete("1.0", "end")
+        share_command = resolve_command(message, exact_only=True)
+        if share_command == WINDOWS_SHUTDOWN or share_command in SHUTDOWN_ANSWERS:
+            self._append(message, "user")
+            self._append("Para apagar la PC, activa Zero por voz y responde a su confirmación.", "system")
+            return
+        if share_command in WINDOWS_DEVICE_COMMANDS:
+            self._append(message, "user")
+            self._change_windows_device(*WINDOWS_DEVICE_COMMANDS[share_command])
+            return
+        if share_command in {OPEN_DISCORD_SHARE, STOP_DISCORD_SHARE} or share_command in DISCORD_CALL_CONTROLS:
+            self._append(message, "user")
+            self._open_screen_share(stop=share_command == STOP_DISCORD_SHARE,
+                                    call_action=DISCORD_CALL_CONTROLS.get(share_command))
+            return
         reply = local_answer(message)
         if reply:
             self._append(message, "user")
@@ -1894,11 +2758,6 @@ class ZeroChat:
     def _submit(self, message, mode, *, voice=False):
         if self.busy or not self.connected:
             return
-        intro = self.transcript.tag_ranges("intro")
-        if intro:
-            self.transcript.configure(state="normal")
-            self.transcript.delete(*intro)
-            self.transcript.configure(state="disabled")
         self._append(message, "user")
         self.busy = True
         self.active_voice_command = message if voice else None
@@ -1913,7 +2772,7 @@ class ZeroChat:
         self.task_id = uuid.uuid4().hex
         self.phase = "Preparando la respuesta"
         self.action_active = False
-        self.status.configure(text="En curso", fg=ACCENT)
+        self.status.configure(text="●  En curso", fg=YELLOW)
         self.send_button.set_enabled(False, "…")
         self.send_button._command = self._stop
         self._append_pending()
@@ -1951,7 +2810,7 @@ class ZeroChat:
 
     def _append_pending(self) -> None:
         self.transcript.configure(state="normal")
-        if self.transcript.index("end-1c") != "1.0":
+        if self.transcript.index("end-1c") != "1.0" and self.transcript.get("end-2c", "end-1c") != "\n":
             self.transcript.insert("end", "\n")
         self.transcript.mark_set("pending", "end-1c")
         self.transcript.mark_gravity("pending", "left")
@@ -1992,6 +2851,7 @@ class ZeroChat:
 
     def _on_voice_wake(self) -> None:
         self.voice_prompt = None
+        self._shutdown_confirmation_until = 0.0
         self.accept_voice_command = True
         sound("wake")
         self.voice_popup.show()
@@ -2002,34 +2862,152 @@ class ZeroChat:
     def _close_voice_session(self):
         self.voice_session.clear()
         self.voice_prompt = None
+        self._shutdown_confirmation_until = 0.0
         self.accept_voice_command = False
 
+    def _ask_shutdown(self):
+        from core.voice_acoustic import shutdown_answers_trained
+        from core.voice_intent import WINDOWS_SHUTDOWN
+        from core.wake_word import FOLLOWUP_TIMEOUT
+
+        if not shutdown_answers_trained():
+            self._close_voice_session()
+            self._voice_feedback("Apagado cancelado", "Graba «Sí» y «No» en Calibrar voz → Windows → Apagado.", ERROR_COLOR)
+            return
+        due = time.monotonic() + FOLLOWUP_TIMEOUT
+        self.voice_prompt = WINDOWS_SHUTDOWN
+        self._shutdown_confirmation_until = due
+        self.voice_popup.update("¿Apago la PC?", "Di «sí» o «no».", YELLOW, mode="question")
+
+        def expire():
+            if self._shutdown_confirmation_until == due:
+                self._answer_shutdown(False)
+
+        self.root.after(FOLLOWUP_TIMEOUT * 1000, expire)
+
+    def _answer_shutdown(self, confirmed):
+        from core.voice_intent import WINDOWS_SHUTDOWN
+
+        if self.voice_prompt != WINDOWS_SHUTDOWN:
+            return
+        confirmed = confirmed and time.monotonic() < self._shutdown_confirmation_until
+        self._close_voice_session()
+        if not confirmed:
+            self._voice_feedback("Apagado cancelado", "Zero no recibió un «sí» válido.", ACCENT)
+            return
+
+        from core.windows_devices import shutdown_windows
+
+        def worker():
+            try:
+                message, status = shutdown_windows()
+            except OSError as exc:
+                log(f"Apagado de Windows: {exc}")
+                message, status = "No pude iniciar el apagado.", "error"
+            log(f"Apagado de Windows [{status}]: {message}")
+            self.events.put(("discord_share", message, "Windows", status))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _change_windows_device(self, device, enabled):
+        from core.windows_devices import change_windows_device
+
+        def worker():
+            try:
+                message, status = change_windows_device(device, enabled)
+            except Exception as exc:
+                log(f"Dispositivo de Windows: {exc}")
+                message, status = "No pude cambiar el dispositivo de Windows.", "error"
+            log(f"Dispositivo de Windows [{status}]: {message}")
+            self.events.put(("discord_share", message, "Windows", status))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _open_screen_share(self, *, stop=False, call_action=None):
+        from core.discord_routine import share_discord_screen
+
+        def worker():
+            try:
+                message, status = share_discord_screen(stop=stop, call_action=call_action)
+            except Exception as exc:
+                log(f"Selector de pantalla de Discord: {exc}")
+                message, status = (
+                    "No pude ejecutar la orden de Discord."
+                ), "error"
+            log(f"Compartir pantalla en Discord [{status}]: {message}")
+            self.events.put(("discord_share", message, "Discord" if call_action else "Compartir pantalla", status))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_opera_action(self, command):
+        from core.voice_intent import PLAY_OPERA_MUSIC
+        from core.opera_routine import run_opera_command
+
+        label = "YouTube Music" if command == PLAY_OPERA_MUSIC else "Netflix"
+        self.voice_popup.hide()
+
+        def worker():
+            try:
+                message, status = run_opera_command(command)
+            except Exception as exc:
+                log(f"Opera [{label}]: {exc}")
+                message, status = "No pude usar el control de Opera. Revisa la ventana del navegador.", "error"
+            self.events.put(("opera_action", message, label, status))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _on_voice_command(self, command) -> None:
-        from core.voice_intent import CLOSE_POPUP, FOLLOWUP_CHOICES, local_answer
+        from core.voice_intent import (
+            CLOSE_POPUP, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE, OPEN_NETFLIX_MESSI, OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS,
+            DISCORD_CALL_CONTROLS, DISCORD_LEGACY_MIC, DISCORD_STOP_SHARE_PHRASES, PLAY_EXPLOSION, PLAY_OPERA_MUSIC, SHUTDOWN_ANSWERS,
+            SHUTDOWN_CONFIRM, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, local_answer,
+        )
         from core.wake_word import IDLE_NOTICE
 
-        if command == CLOSE_POPUP:
+        if command in {CLOSE_POPUP, OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS}:
+            if command == OPEN_ZERO_CHAT:
+                self._show_window()
+            else:
+                self.voice_popup.hide()
+                if command == OPEN_ZERO_SETTINGS:
+                    self._show_settings()
+            return
+        if command is None or not self.accept_voice_command or self.busy or self.pending_voice_command:
+            return
+        if command == WINDOWS_SHUTDOWN:
+            self._ask_shutdown()
+            return
+        if command in SHUTDOWN_ANSWERS:
+            self._answer_shutdown(command == SHUTDOWN_CONFIRM)
+            return
+        if command in WINDOWS_DEVICE_COMMANDS:
             self.voice_popup.hide()
+            self._change_windows_device(*WINDOWS_DEVICE_COMMANDS[command])
             return
-        if not self.accept_voice_command or self.busy or self.pending_voice_command:
+        command = DISCORD_LEGACY_MIC.get(command, command)
+        if command == OPEN_DISCORD_SHARE or command in DISCORD_STOP_SHARE_PHRASES or command in DISCORD_CALL_CONTROLS:
+            self.voice_popup.hide()
+            self._open_screen_share(stop=command in DISCORD_STOP_SHARE_PHRASES,
+                                    call_action=DISCORD_CALL_CONTROLS.get(command))
             return
-        previous_prompt = self.voice_prompt
         self.voice_prompt = None
+        if command == PLAY_EXPLOSION:
+            self.voice_popup.play_explosion()
+            return
+        if command in {PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI, "abre netflix.com en mi opera"}:
+            self._run_opera_action(OPEN_NETFLIX_MESSI if command == "abre netflix.com en mi opera" else command)
+            return
         reply = local_answer(command or "")
         if command in FOLLOWUP_CHOICES:
             self.voice_prompt = command
-            self.voice_popup.update("Elige una opción", FOLLOWUP_CHOICES[command][0], ACCENT, mode="question")
+            question, _ = FOLLOWUP_CHOICES[command]
+            self.voice_popup.update(question, "Di el nombre de la opción.", YELLOW, mode="question")
             sound("question")
         elif reply:
             self._voice_feedback("Respuesta", reply)
             sound("success")
         elif command in (IDLE_NOTICE, ""):
-            self.voice_popup.update("Pídeme algo", "Sigo escuchando. Di «cerrar» para salir.", mode="listen")
-            sound("question")
-        elif command is None:
-            hint = FOLLOWUP_CHOICES[previous_prompt][0] if previous_prompt else "Para Discord, di «Llamada de Discord»."
-            self.voice_popup.update("No entendí la orden", hint, ERROR_COLOR, mode="error")
-            sound("error")
+            self.voice_popup.update("Sigo escuchando", "Di una orden o espera para salir.", mode="listen")
         else:
             self.voice_popup.update("Abriendo", self._voice_target(command), ACCENT)
             if self.connected:
@@ -2083,10 +3061,10 @@ class ZeroChat:
         except Exception:
             return target
 
-    def _voice_feedback(self, status: str, message: str, color=CYAN) -> None:
+    def _voice_feedback(self, status: str, message: str, color=SIGNAL, *, waiting=False) -> None:
         if self.voice_session.is_set() and self.voice_popup.window.state() == "withdrawn":
             self.voice_popup.show()
-        mode = {CYAN: "success", ERROR_COLOR: "error"}.get(color, "result")
+        mode = "working" if waiting else {SIGNAL: "success", ERROR_COLOR: "error"}.get(color, "result")
         self.voice_popup.update(status, message, color, mode=mode)
 
     def _voice_reply(self, payload: dict) -> None:
@@ -2145,9 +3123,9 @@ class ZeroChat:
                         self._insert_link("Detalles", lambda p=payload, seconds=elapsed: self._show_details(p, seconds))
                         self.transcript.configure(state="disabled")
                         self.transcript.see("end")
-                        self.status.configure(text="Listo", fg=CYAN)
+                        self.status.configure(text="●  Listo", fg=SIGNAL)
                     else:
-                        self.status.configure(text="Listo", fg=CYAN)
+                        self.status.configure(text="●  Listo", fg=SIGNAL)
                     sound("success" if task_status == "verified" else "done")
                     self._finish()
 
@@ -2158,10 +3136,12 @@ class ZeroChat:
                             _, current, total = event[2].split(":")
                             phase = f"Ejecutando paso {current} de {total}"
                         if event[2] == "discord_focus" and self.phase != phase and self.active_voice_command:
-                            self._voice_feedback("Discord necesita el foco", "Cambia a Discord con Alt+Tab.", ACCENT)
+                            self._voice_feedback("Discord necesita el foco", "Cambia a Discord con Alt+Tab.", ACCENT,
+                                                 waiting=True)
                             sound("question")
                         elif event[2] == "tas_focus" and self.phase != phase and self.active_voice_command:
-                            self._voice_feedback("Activa la ventana", "Cambia a la aplicación guardada con Alt+Tab.", ACCENT)
+                            self._voice_feedback("Activa la ventana", "Cambia a la aplicación guardada con Alt+Tab.",
+                                                 ACCENT, waiting=True)
                             sound("question")
                         elif event[2] == "acting" and self.phase in {
                             PHASE_LABELS["discord_focus"], PHASE_LABELS["tas_focus"],
@@ -2199,10 +3179,10 @@ class ZeroChat:
                         if command:
                             self._voice_feedback("Sin conexión", "No pude conectar con Zero.", ERROR_COLOR)
                         self._append("No pude conectar con Zero. Vuelve a abrir el asistente para reintentar.", "error")
-                        self.status.configure(text="Sin conexión", fg=ERROR_COLOR)
+                        self.status.configure(text="●  Sin conexión", fg=ERROR_COLOR)
                     else:
                         self.connected = True
-                        self.status.configure(text="Listo", fg=CYAN)
+                        self.status.configure(text="●  Listo", fg=SIGNAL)
                         self.send_button.set_enabled(True)
                         if command:
                             self._submit(command, "agent", voice=True)
@@ -2212,6 +3192,16 @@ class ZeroChat:
 
                 elif kind == "feedback_error":
                     self._append(event[1], "error")
+
+                elif kind in {"discord_share", "opera_action"}:
+                    self._append(event[1], "system")
+                    calibration = getattr(self, "_voice_calibration", None)
+                    if event[2] == "Windows" and calibration is not None and calibration.window.winfo_exists():
+                        calibration._refresh()
+                    self.voice_popup.show()
+                    verified = event[3].startswith("verified")
+                    self.voice_popup.update(event[2], event[1], SIGNAL if verified else ERROR_COLOR,
+                                            mode="success" if verified else "error")
 
                 elif kind == "feedback_saved":
                     _, window, actions, status, feedback, result, error = event
@@ -2225,7 +3215,7 @@ class ZeroChat:
                 elif kind == "capture":
                     self._show_capture(event[1])
                     if not self.busy:
-                        self.status.configure(text="Captura lista", fg=CYAN)
+                        self.status.configure(text="Captura lista", fg=SIGNAL)
 
                 elif kind == "capture_error":
                     log(event[1])

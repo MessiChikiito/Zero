@@ -11,7 +11,10 @@ playwright
 python-docx
 pywinauto; sys_platform == "win32"
 pywin32; sys_platform == "win32"
+pycaw==20260927; sys_platform == "win32"
 numpy
 opencv-python
+glfw>=2.7,<3; sys_platform == "win32"
+moderngl>=5.10,<6; sys_platform == "win32"
 sounddevice; sys_platform == "win32"
 moonshine-voice==0.1.6; sys_platform == "win32"

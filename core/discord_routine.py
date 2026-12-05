@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path, PureWindowsPath
 
-from core.discord_rpc import join_linked_discord
+from core.discord_rpc import join_linked_discord, leave_linked_discord
 from core.voice_intent import DISCORD_CHANNELS, DISCORD_QUESTION
 from tools import autonomy
 from tools.windows_control import focus_window_handle, foreground_window_state, window_at_point
@@ -45,6 +46,344 @@ def _discord_window():
         if PureWindowsPath(executable).name.casefold() == "discord.exe":
             matching.append(window)
     return matching[0] if len(matching) == 1 else None
+
+
+def _screen_one_source(labels, monitor_count):
+    numbered = {"pantalla 1", "screen 1", "display 1", "monitor 1"}
+    matches = [index for index, label in enumerate(labels) if label in numbered]
+    if not matches and monitor_count == 1:
+        desktop = {"pantalla completa", "toda la pantalla", "entire screen", "full screen",
+                   "pantalla principal", "primary screen", "primary display"}
+        matches = [index for index, label in enumerate(labels) if label in desktop]
+    return matches[0] if len(matches) == 1 else None
+
+
+_SHARE_LABELS = {"compartir pantalla", "compartir tu pantalla", "comparte tu pantalla",
+                 "share screen", "share your screen", "start screen share"}
+_SCREEN_TABS = {"pantalla completa", "pantallas", "entire screen", "screens", "displays"}
+_STOP_STREAM = {"dejar de transmitir", "dejar de compartir pantalla", "stop streaming", "stop sharing"}
+_SCREEN_SHARE_LOCK = threading.Lock()
+_SHARE_FOCUS_CHANGED = (
+    "Discord tomó el foco al abrir el selector. Zero canceló antes de transmitir. "
+    "Deja Discord abierto detrás de tu juego y vuelve a decir la orden."
+)
+
+
+def _wait_for_control(find, *, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while not autonomy.stopped():
+        result = find()
+        if result is not None or time.monotonic() >= deadline:
+            return result
+        time.sleep(0.15)
+    return None
+
+
+def _share_screen_in_window(current_window, monitor_count, *, background, took_focus, preview=False, stop=False):
+    from comtypes import COMError
+    from pywinauto.uia_defines import NoPatternInterfaceError
+
+    from core.voice_intent import normalize
+
+    discord = current_window()
+
+    def name(control):
+        return normalize(control.window_text()).strip(" .")
+
+    def controls(container, kind):
+        return [control for control in container.descendants(control_type=kind)
+                if control.is_visible() and control.is_enabled()]
+
+    def matches_button(button, labels):
+        return name(button) in labels or any(name(child) in labels for child in button.children(control_type="Text"))
+
+    def share_button():
+        named = [button for button in controls(discord, "Button") if matches_button(button, _SHARE_LABELS)]
+        if named:
+            return named[0] if len(named) == 1 else None
+        # Chromium expone el texto de ayuda como hermano del botón sin nombre.
+        found = []
+        for label in controls(discord, "Text"):
+            if name(label) not in _SHARE_LABELS or label.element_info.element.CurrentAriaRole != "description":
+                continue
+            parent = label.parent()
+            if parent is None:
+                continue
+            previous = None
+            for sibling in parent.children():
+                if sibling.element_info == label.element_info:
+                    if (previous is not None and previous.element_info.control_type == "Button"
+                            and not name(previous) and previous.is_visible() and previous.is_enabled()):
+                        found.append(previous)
+                    break
+                previous = sibling
+        return found[0] if len(found) == 1 else None
+
+    def stop_button(container):
+        return next((button for button in controls(container, "Button") if name(button) in _STOP_STREAM), None)
+
+    if stop:
+        button = stop_button(discord)
+        if button is None:
+            return "Discord no muestra ninguna transmisión tuya activa.", "not_streaming"
+        if autonomy.stopped() or took_focus():
+            return "Zero canceló la orden antes de detener el directo.", "stopped"
+        try:
+            button.iface_invoke.Invoke()
+        except COMError:
+            pass
+
+        def stream_ended():
+            try:
+                return True if stop_button(current_window()) is None else None
+            except COMError:
+                return None
+
+        if _wait_for_control(stream_ended):
+            return "Discord confirmó que el directo terminó.", "verified"
+        return "No pude confirmar que Discord detuviera el directo.", "unverified"
+
+    def screen_tab():
+        matches = [tab for tab in controls(discord, "TabItem") if name(tab) in _SCREEN_TABS]
+        return matches[0] if len(matches) == 1 else None
+
+    def show_screens(tab):
+        try:
+            tab.iface_selection_item.Select()
+        except NoPatternInterfaceError:
+            tab.iface_invoke.Invoke()
+
+    if took_focus():
+        return _SHARE_FOCUS_CHANGED, "focus_changed"
+    if stop_button(discord) is not None:
+        return "Ya hay una transmisión activa en Discord.", "already_streaming"
+
+    tab = screen_tab()
+    if tab is None:
+        button = _wait_for_control(share_button)
+        if button is None:
+            return "No encontré el botón Compartir pantalla en una llamada activa de Discord.", "share_button"
+        if autonomy.stopped():
+            return "Compartir pantalla se detuvo.", "stopped"
+        if took_focus():
+            return _SHARE_FOCUS_CHANGED, "focus_changed"
+        try:
+            toggle = button.iface_toggle
+        except NoPatternInterfaceError:
+            if background:
+                return "Discord no ofrece un control de transmisión en segundo plano en esta ventana.", "share_button"
+            button.iface_invoke.Invoke()
+        else:
+            # El patrón Toggle abre el selector de Discord sin activar la ventana.
+            if toggle.CurrentToggleState == 0:
+                toggle.Toggle()
+
+        tab = _wait_for_control(screen_tab)
+    if took_focus():
+        return _SHARE_FOCUS_CHANGED, "focus_changed"
+    if autonomy.stopped():
+        return "Compartir pantalla se detuvo.", "stopped"
+    if tab is None:
+        return "Discord no abrió la pestaña Pantalla completa.", "screen_tab"
+
+    show_screens(tab)
+    dialog = tab.parent()
+    for _ in range(4):
+        if dialog is None or dialog.element_info.control_type == "Window":
+            break
+        dialog = dialog.parent()
+    if dialog is None or dialog.element_info.control_type != "Window":
+        return "No pude identificar el selector de monitores de Discord.", "screen_dialog"
+
+    def screen_one():
+        buttons = controls(dialog, "Button")
+        index = _screen_one_source([name(button) for button in buttons], monitor_count)
+        return buttons[index] if index is not None else None
+
+    monitor = _wait_for_control(screen_one)
+    if took_focus():
+        return _SHARE_FOCUS_CHANGED, "focus_changed"
+    if autonomy.stopped():
+        return "Compartir pantalla se detuvo.", "stopped"
+    if monitor is None:
+        return "Discord no mostró una opción única para Pantalla 1.", "screen_one"
+    if preview:
+        return "Discord mostró Pantalla 1 en el selector, sin iniciar la transmisión.", "ready"
+
+    # En el selector actual, pulsar la fuente ya inicia Go Live.
+    try:
+        monitor.iface_invoke.Invoke()
+    except COMError:
+        # Chromium puede destruir el selector al procesar la acción.
+        pass
+
+    def active_stream():
+        took_focus()
+        try:
+            return stop_button(current_window())
+        except COMError:
+            # Discord reconstruye su árbol de accesibilidad al pasar a En vivo.
+            return None
+
+    if _wait_for_control(active_stream) is not None:
+        if took_focus():
+            return "Pantalla 1 está en directo. Discord tomó el foco al iniciar la transmisión.", "verified_focus_changed"
+        return "Discord confirmó que Pantalla 1 está en directo.", "verified"
+    return "No pude confirmar si Discord puso Pantalla 1 en directo.", "unverified"
+
+
+def _discord_microphone(current_window, muted, took_focus):
+    from comtypes import COMError
+    from pywinauto.uia_defines import NoPatternInterfaceError
+
+    from core.voice_intent import normalize
+
+    labels = {"silenciar", "mute", "activar sonido", "reactivar sonido", "activar microfono", "unmute",
+              "dejar de silenciar", "quitar silencio", "reactivar microfono", "desactivar silencio"}
+
+    def microphone():
+        matches = [button for button in current_window().descendants(control_type="Button")
+                   if normalize(button.window_text()) in labels and button.is_visible() and button.is_enabled()]
+        return matches[0].iface_toggle if len(matches) == 1 else None
+
+    desired = int(muted)
+    control = _wait_for_control(microphone)
+    if control is None:
+        return "No encontré el control del micrófono de Discord.", "no_microphone"
+    if took_focus() or autonomy.stopped():
+        return "Zero canceló el cambio del micrófono.", "stopped"
+    state = control.CurrentToggleState
+    if state not in (0, 1):
+        return "Discord no indicó el estado del micrófono.", "unverified"
+    if state != desired:
+        control.Toggle()
+
+    def confirmed():
+        try:
+            button = microphone()
+            return True if button is not None and button.CurrentToggleState == desired else None
+        except (COMError, NoPatternInterfaceError):
+            return None
+
+    if _wait_for_control(confirmed):
+        state = "silenciado" if muted else "activo"
+        return f"Micrófono {state} en Discord.", "verified"
+    return "No pude confirmar el estado del micrófono en Discord.", "unverified"
+
+
+def _stop_discord_camera(current_window, took_focus):
+    from comtypes import COMError
+    from core.voice_intent import normalize
+
+    on_labels = {"apagar la camara", "apagar camara", "desactivar camara", "desactivar la camara",
+                 "detener video", "stop video", "turn off camera", "turn off video"}
+    off_labels = {"encender la camara", "encender camara", "activar la camara", "turn on camera",
+                  "turn on video", "start video"}
+
+    def camera_button(labels):
+        matches = [button for button in current_window().descendants(control_type="Button")
+                   if normalize(button.window_text()) in labels and button.is_visible() and button.is_enabled()]
+        return matches[0] if len(matches) == 1 else None
+
+    button = camera_button(on_labels)
+    if button is None or took_focus() or autonomy.stopped():
+        return "Discord no mostró un control activo para apagar su cámara.", "camera_unreleased"
+    try:
+        button.iface_invoke.Invoke()
+    except COMError:
+        pass  # El control anterior puede quedar obsoleto al apagar la cámara.
+
+    def camera_off():
+        try:
+            return camera_button(off_labels)
+        except COMError:
+            return None
+
+    if _wait_for_control(camera_off) is not None:
+        return "Discord confirmó que apagó su cámara.", "verified"
+    return "Discord no confirmó que apagó su cámara.", "camera_unreleased"
+
+
+def share_discord_screen(*, preview=False, stop=False, call_action=None):
+    """Selecciona Pantalla 1 por accesibilidad y comprueba el estado de Go Live."""
+    if not _SCREEN_SHARE_LOCK.acquire(blocking=False):
+        return "Zero ya está atendiendo Compartir pantalla.", "busy"
+    try:
+        if call_action == "leave":
+            return leave_linked_discord(_check_running)
+        return _share_discord_screen(preview=preview, stop=stop, call_action=call_action)
+    finally:
+        _SCREEN_SHARE_LOCK.release()
+
+
+def _share_discord_screen(*, preview, stop, call_action):
+    import pythoncom
+    import pywintypes
+    import win32api
+    import win32con
+    import win32gui
+    from comtypes import COMError
+    from pywinauto import Desktop
+    from pywinauto.uia_defines import NoPatternInterfaceError
+
+    pythoncom.CoInitialize()
+
+    handle = None
+    restored = prevent_activation = False
+    try:
+        if autonomy.stopped():
+            return "Compartir pantalla se detuvo.", "stopped"
+        window = _discord_window()
+        if window is None:
+            return "Discord de escritorio no está abierto.", "no_window"
+        handle = window.handle
+        background = win32gui.GetForegroundWindow() != handle
+        focus_changed = False
+
+        def took_focus():
+            nonlocal focus_changed
+            focus_changed |= background and win32gui.GetForegroundWindow() == handle
+            return focus_changed
+
+        if background:
+            flags = win32gui.GetWindowLong(handle, win32con.GWL_EXSTYLE)
+            if not flags & win32con.WS_EX_NOACTIVATE:
+                win32gui.SetWindowLong(handle, win32con.GWL_EXSTYLE, flags | win32con.WS_EX_NOACTIVATE)
+                prevent_activation = True
+        if win32gui.IsIconic(handle):
+            win32gui.ShowWindow(handle, win32con.SW_SHOWNOACTIVATE)
+            restored = not win32gui.IsIconic(handle)
+            if not restored:
+                return "Discord sigue minimizado y no expone el selector.", "minimized"
+            win32gui.SetWindowPos(handle, win32con.HWND_BOTTOM, 0, 0, 0, 0,
+                                  win32con.SWP_NOACTIVATE | win32con.SWP_NOSIZE | win32con.SWP_NOMOVE)
+        desktop = Desktop(backend="uia")
+
+        def current_window():
+            return desktop.window(handle=handle).wrapper_object()
+
+        if call_action in {"mute", "unmute"}:
+            return _discord_microphone(current_window, call_action == "mute", took_focus)
+        if call_action == "camera_off":
+            return _stop_discord_camera(current_window, took_focus)
+        return _share_screen_in_window(
+            current_window, len(win32api.EnumDisplayMonitors()), background=background,
+            took_focus=took_focus, preview=preview, stop=stop,
+        )
+    except (OSError, RuntimeError, pywintypes.error, pythoncom.com_error, COMError, NoPatternInterfaceError) as exc:
+        return f"No pude usar el selector de Discord ({type(exc).__name__}).", "accessibility"
+    finally:
+        try:
+            if handle is not None and win32gui.IsWindow(handle):
+                if restored and win32gui.GetForegroundWindow() != handle:
+                    win32gui.ShowWindow(handle, win32con.SW_SHOWMINNOACTIVE)
+                if prevent_activation:
+                    flags = win32gui.GetWindowLong(handle, win32con.GWL_EXSTYLE)
+                    win32gui.SetWindowLong(handle, win32con.GWL_EXSTYLE, flags & ~win32con.WS_EX_NOACTIVATE)
+        except pywintypes.error:
+            pass
+        finally:
+            pythoncom.CoUninitialize()
 
 
 def _read_visible_text(bounds):

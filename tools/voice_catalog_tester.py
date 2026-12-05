@@ -119,7 +119,15 @@ def main():
                 heard=transcribe(model,bytes(data),rate)
                 command=spoken_command(heard)
                 action=match_fast_action(command) if command else None
-                result="acertó" if command==item["orden"] and action else "otro destino" if action else "sin coincidencia"
+                expected_action = match_fast_action(item["orden"]) if item["orden"] else None
+                if not action:
+                    result = "sin coincidencia"
+                elif expected_action and all(
+                    action[key] == expected_action[key] for key in ("tool", "arguments")
+                ):
+                    result = "acertó"
+                else:
+                    result = "otro destino"
                 events.put(("result",{"frase":item["frase"],"transcrito":heard or "Sin texto",
                                        "orden":command,"esperado":item["orden"],"resultado":result}))
             except Exception as exc:

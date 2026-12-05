@@ -74,6 +74,11 @@ def render(event: str) -> bytes | None:
 
 def file_for(event: str) -> Path | None:
     """Ruta del WAV cacheado (se escribe una sola vez por sesión)."""
+    if event == "supernova":
+        # Explosion-LS100155, de Fg2 (dominio público), Wikimedia Commons.
+        return Path(__file__).with_name("supernova.wav")
+    if event == "supernova-charge":
+        return Path(__file__).with_name("supernova-charge.wav")
     if event not in EVENTS:
         return None
     cached = _files.get(event)

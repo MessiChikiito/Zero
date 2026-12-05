@@ -7,14 +7,38 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 
-CALIBRATING = threading.Event()
+_profile_lock = threading.Lock()
 PROFILE_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero" / "wake-profile-v1.npy"
-MAX_SAMPLES = 8
 SHAPE = (32, 20)
+WAKE_MIN_SIMILARITY = 0.88
+PNP_WAKE_MIN_SIMILARITY = 0.70
+WAKE_MIN_TEMPORAL_SIMILARITY = 0.20
+_WAKE_ALIGNMENT_CANDIDATES = 12
+_ACOUSTIC_MODES = {"acoustic_record", "acoustic_test", "wake_acoustic", "wake_record"}
+
+
+class WakeComparison(NamedTuple):
+    fixed: float
+    aligned: float
+    threshold: float = WAKE_MIN_SIMILARITY
+    temporal: float = 0.0
+
+    @property
+    def accepted(self) -> bool:
+        return self.fixed >= self.threshold and self.temporal >= WAKE_MIN_TEMPORAL_SIMILARITY
+
+    @property
+    def aligned_accepted(self) -> bool:
+        return self.aligned >= self.threshold
+
+
+def wake_threshold(*, usb_pnp=False):
+    return PNP_WAKE_MIN_SIMILARITY if usb_pnp else WAKE_MIN_SIMILARITY
 
 
 class WakeDiagnostic:
@@ -30,13 +54,17 @@ class WakeDiagnostic:
         self.overflow = False
         self.last_transcript = ""
         self.mode = "wake"
+        self.target = None
         self.started = 0.0
+        self.threshold = WAKE_MIN_SIMILARITY
 
-    def start(self, mode="wake"):
+    def start(self, mode="wake", target=None, *, threshold=WAKE_MIN_SIMILARITY):
         with self.lock:
             self.started = time.monotonic()
             self.deadline = self.started + 6.0
             self.mode = mode
+            self.target = target
+            self.threshold = threshold
             self.result = None
             self.peak = 0
             self.candidate = False
@@ -47,6 +75,81 @@ class WakeDiagnostic:
     def active(self) -> bool:
         with self.lock:
             return self.deadline > time.monotonic()
+
+    def acoustic_active(self) -> bool:
+        with self.lock:
+            return self.deadline > time.monotonic() and self.mode in _ACOUSTIC_MODES
+
+    def acoustic_clip(self, audio: bytes, rate: int, *, verify_wake=None) -> None:
+        from core import voice_acoustic
+        from core.voice_intent import SHUTDOWN_ANSWERS
+
+        with self.lock:
+            if self.deadline <= time.monotonic():
+                return
+            if self.mode in {"wake_acoustic", "wake_record"}:
+                self.result = self._wake_sample(audio, rate, verify_wake)
+                self.deadline = 0.0
+                return
+            if self.mode not in {"acoustic_record", "acoustic_test"}:
+                return
+            target = self.target
+            short_reply = target in SHUTDOWN_ANSWERS
+            signature = voice_acoustic.command_signature(audio, rate, short_reply=short_reply)
+            if signature is None:
+                result = ("señal débil", "No capté una frase clara y corta. Repite el intento.")
+            elif self.mode == "acoustic_record":
+                try:
+                    count = voice_acoustic.save_sample(target, signature)
+                    result = ("detectada", f"Muestra guardada ({count}) para «{target}».")
+                except OSError:
+                    result = ("error", "No pude guardar la muestra en el perfil local.")
+            else:
+                matches = voice_acoustic.matching_commands(
+                    signature, voice_acoustic.recognition_profiles(shutdown=short_reply),
+                )
+                command = voice_acoustic.command_from_matches(matches)
+                if len(matches) > 1:
+                    names = ", ".join(f"«{name}»" for name in matches[:3])
+                    extra = f" y {len(matches) - 3} más" if len(matches) > 3 else ""
+                    if command and target in matches:
+                        result = ("detectada", f"Coincide con {names}{extra}. Todas detienen el directo.")
+                    elif command:
+                        result = ("otra orden", f"Coincide con {names}{extra}. Todas detienen el directo.")
+                    else:
+                        result = ("ambigua", f"Coincide con {names}{extra}. Zero descartaría la orden.")
+                elif matches == (target,):
+                    result = ("detectada", f"El patrón coincide con «{target}».")
+                elif matches:
+                    result = ("otra orden", f"El audio coincide con «{matches[0]}».")
+                else:
+                    result = ("no reconocida", "El audio no coincide con ningún patrón entrenado.")
+            self.result = result
+            self.deadline = 0.0
+
+    def _wake_sample(self, audio, rate, verify_wake):
+        candidate = voice_signature(audio, rate)
+        if candidate is None:
+            return "sin frase", f"No pude extraer una frase clara. Nivel máximo: {self.peak}."
+        if self.mode == "wake_record":
+            try:
+                count = save_sample(candidate)
+            except OSError:
+                return "error", "No pude guardar la muestra de activación."
+            return "detectada", f"Muestra {count} guardada para «Oye Zero»."
+        comparison = compare_wake_signature(candidate, threshold=self.threshold)
+        if comparison is None:
+            return "pocas muestras", "Graba al menos dos muestras de «Oye Zero»."
+        details = (f"Segunda mejor coincidencia: {comparison.fixed:.3f} · mínimo {comparison.threshold:.2f}. "
+                   f"Secuencia: {comparison.temporal:.3f} · mínimo {WAKE_MIN_TEMPORAL_SIMILARITY:.2f}. "
+                   f"Nivel: {self.peak}.")
+        if not comparison.accepted:
+            return "no reconocida", details
+        if verify_wake is not None:
+            if not verify_wake(audio, rate):
+                return "no reconocida", f"Coincidió el patrón, pero la transcripción no confirmó «Oye Zero». {details}"
+            return "detectada", f"Patrón y transcripción confirmados. {details}"
+        return "detectada", details
 
     def observe(self, audio: bytes, overflow: bool):
         with self.lock:
@@ -98,6 +201,8 @@ class WakeDiagnostic:
                 code, message = "audio perdido", "El micrófono perdió parte del audio durante la prueba."
             elif self.peak < 35:
                 code, message = "señal débil", "La señal llegó muy baja. Prueba más cerca del micrófono."
+            elif self.mode in _ACOUSTIC_MODES:
+                code, message = "sin frase", "No capté una frase completa. Repite el intento."
             elif self.candidate:
                 code, message = "segundo filtro", "Llegó una frase parecida, pero el perfil de voz no la confirmó."
             else:
@@ -110,7 +215,15 @@ class WakeDiagnostic:
 WAKE_DIAGNOSTIC = WakeDiagnostic()
 
 
-def input_device(audio):
+def input_device(audio, *, usb_pnp=False):
+    if usb_pnp:
+        matches = [(index, info) for index, info in enumerate(audio.query_devices())
+                   if info.get("max_input_channels", 0)
+                   and "usb pnp audio device" in info["name"].casefold()
+                   and "wasapi" in audio.query_hostapis(info["hostapi"])["name"].casefold()]
+        if len(matches) != 1:
+            raise RuntimeError("No encontré una única entrada USB PnP Audio Device.")
+        return matches[0]
     wanted = os.getenv("ZERO_MIC", "").strip().casefold()
     if wanted:
         for index, info in enumerate(audio.query_devices()):
@@ -182,18 +295,15 @@ def voice_signature(audio: bytes, rate: int) -> np.ndarray | None:
 
 def load_profile(path: Path = PROFILE_PATH) -> np.ndarray:
     try:
-        if path.stat().st_size > 8192:
-            raise ValueError("Perfil demasiado grande.")
         data = np.load(path, allow_pickle=False)
-        if data.dtype == np.int8 and data.ndim == 3 and data.shape[1:] == SHAPE and len(data) <= MAX_SAMPLES:
+        if data.dtype == np.int8 and data.ndim == 3 and data.shape[1:] == SHAPE:
             return data
     except (OSError, ValueError, EOFError):
         pass
     return np.empty((0, *SHAPE), dtype=np.int8)
 
 
-def save_sample(signature: np.ndarray, path: Path = PROFILE_PATH) -> int:
-    samples = np.concatenate((load_profile(path)[-(MAX_SAMPLES - 1):], signature[None]))
+def _write_profile(samples: np.ndarray, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # La lectura desde el detector debe ver el perfil anterior o el nuevo completo.
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".npy", delete=False) as stream:
@@ -203,43 +313,76 @@ def save_sample(signature: np.ndarray, path: Path = PROFILE_PATH) -> int:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def save_sample(signature: np.ndarray, path: Path = PROFILE_PATH) -> int:
+    with _profile_lock:
+        samples = np.concatenate((load_profile(path), signature[None]))
+        _write_profile(samples, path)
     return len(samples)
 
 
-def matches_profile(audio: bytes, rate: int) -> bool:
-    samples = load_profile()
-    if len(samples) < 2:
-        return False
+def delete_sample(index: int, path: Path = PROFILE_PATH) -> None:
+    with _profile_lock:
+        samples = load_profile(path)
+        if not 0 <= index < len(samples):
+            raise ValueError("Esa muestra ya no existe.")
+        _write_profile(np.delete(samples, index, axis=0), path)
+
+
+def clear_wake_samples(path: Path = PROFILE_PATH) -> None:
+    with _profile_lock:
+        _write_profile(np.empty((0, *SHAPE), dtype=np.int8), path)
+
+
+def _wake_scores(candidate: np.ndarray, samples: np.ndarray) -> np.ndarray:
+    # Compara la evolución espectral de la frase, incluyendo el timbre.
+    return np.mean(np.sum(samples.astype(np.float32) * candidate, axis=2), axis=1) / 127 ** 2
+
+
+def _temporal_vectors(signatures: np.ndarray) -> np.ndarray:
+    # Promedia cinco tramos para amortiguar el ruido y resta el timbre medio de cada banda.
+    smooth = np.lib.stride_tricks.sliding_window_view(signatures, 5, axis=-2).mean(axis=-1, dtype=np.float32)
+    motion = smooth - smooth.mean(axis=-2, keepdims=True)
+    flat = motion.reshape(*motion.shape[:-2], -1)
+    return flat / np.maximum(np.linalg.norm(flat, axis=-1, keepdims=True), 1e-6)
+
+
+def _second_temporal_score(candidate, samples, fixed_scores, threshold):
+    eligible = samples[fixed_scores >= threshold]
+    if len(eligible) < 2:
+        return 0.0
+    scores = _temporal_vectors(eligible) @ _temporal_vectors(candidate)
+    return float(np.partition(scores, -2)[-2])
+
+
+def matches_profile(audio: bytes, rate: int, *, threshold=WAKE_MIN_SIMILARITY) -> bool:
     candidate = voice_signature(audio, rate)
     if candidate is None:
         return False
-    # Compara la evolución espectral de la frase, incluyendo el timbre.
-    similarity = np.mean(np.sum(samples.astype(np.float32) * candidate, axis=2), axis=1) / 127 ** 2
-    return bool(np.count_nonzero(similarity >= 0.88) >= 2)
+    samples = load_profile()
+    scores = _wake_scores(candidate, samples)
+    return _second_temporal_score(candidate, samples, scores, threshold) >= WAKE_MIN_TEMPORAL_SIMILARITY
 
 
-def capture_sample(on_recording) -> tuple[bool, str]:
-    import sounddevice as sd
-    from core.moonshine_asr import load_transcriber, transcribe
-    from core.wake_word import wake_candidate
+def compare_wake_signature(candidate: np.ndarray, samples: np.ndarray | None = None, *,
+                           threshold=WAKE_MIN_SIMILARITY) -> WakeComparison | None:
+    """Calcula el resultado actual y un segundo resultado con alineación temporal."""
+    from core.voice_acoustic import acoustic_distance
 
-    model = load_transcriber()
-    device, info = input_device(sd)
-    rate = int(info["default_samplerate"])
-    with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", device=device) as stream:
-        on_recording()
-        raw, overflow = stream.read(rate * 3)
-    if overflow:
-        return False, "Se perdió parte del audio. Inténtalo otra vez."
-    gain = WakeAudioGain()
-    chunk_size = (rate // 10) * 2
-    audio = b"".join(gain.apply(raw[i:i + chunk_size]) for i in range(0, len(raw), chunk_size))
-    signature = voice_signature(audio, rate)
-    if signature is None:
-        return False, "No capté una frase clara. Acércate al micrófono e inténtalo otra vez."
+    if samples is None:
+        samples = load_profile()
+    if len(samples) < 2:
+        return None
+    fixed = _wake_scores(candidate, samples)
+    size = min(len(samples), _WAKE_ALIGNMENT_CANDIDATES)
+    closest = np.argpartition(fixed, -size)[-size:]
+    aligned = sorted(1 - acoustic_distance(candidate, samples[index]) for index in closest)[-2]
+    second = np.partition(fixed, -2)[-2]
+    temporal = _second_temporal_score(candidate, samples, fixed, threshold)
+    return WakeComparison(second, aligned, threshold, temporal)
 
-    if wake_candidate(transcribe(model, audio, rate)) != "literal":
-        return False, "No pude confirmar «Oye Zero». Presiona e inténtalo otra vez."
-    count = save_sample(signature)
-    detail = "El perfil ya está activo." if count >= 2 else "Guarda otra muestra para activar el perfil."
-    return True, f"Muestra guardada ({count}/{MAX_SAMPLES}). {detail}"
+
+def compare_wake_audio(audio: bytes, rate: int, *, threshold=WAKE_MIN_SIMILARITY) -> WakeComparison | None:
+    candidate = voice_signature(audio, rate)
+    return compare_wake_signature(candidate, threshold=threshold) if candidate is not None else None

@@ -5,10 +5,11 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
 from core import tas_sequences as tas
 from core.editor_style import style_editor
+from core.ui_theme import ACCENT, BG, BORDER, DISPLAY_FONT, SURFACE, TEXT
 
 
 class TASEditor:
@@ -22,7 +23,8 @@ class TASEditor:
         self.pending = False
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Secuencias TAS")
-        self.window.geometry("830x560")
+        self.window.attributes("-topmost", True)
+        self.window.geometry("885x590")
         self.window.protocol("WM_DELETE_WINDOW", self._close)
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(0, weight=1)
@@ -31,10 +33,10 @@ class TASEditor:
         panel.grid(sticky="nsew")
         panel.columnconfigure(1, weight=1)
         panel.rowconfigure(2, weight=1)
-        ttk.Label(panel, text="Secuencias TAS", font=("Segoe UI", 22, "bold")).grid(
+        ttk.Label(panel, text="Secuencias TAS", font=(DISPLAY_FONT, 25)).grid(
             row=0, column=0, columnspan=2, sticky="w",
         )
-        ttk.Label(panel, text="Crea una secuencia para una aplicación y ejecútala desde Zero.").grid(
+        ttk.Label(panel, text="Una secuencia repite pasos en una ventana. Puedes activarla por chat o por voz.").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 16),
         )
 
@@ -45,8 +47,8 @@ class TASEditor:
         ttk.Label(library, text="Secuencias guardadas", font=("Segoe UI", 10, "bold")).grid(row=0, sticky="w")
         self.library = tk.Listbox(
             library, width=22, height=1, exportselection=False, borderwidth=0, highlightthickness=1,
-            background="#171d2a", foreground="#eef1f8", selectbackground="#83e3cb",
-            selectforeground="#0c1b1a", highlightbackground="#39445a",
+            background=SURFACE, foreground=TEXT, selectbackground=ACCENT,
+            selectforeground=BG, highlightbackground=BORDER,
             font=("Segoe UI", 10), activestyle="none",
         )
         self.library.grid(row=1, sticky="nsew", pady=8)
@@ -63,15 +65,15 @@ class TASEditor:
         self.status = tk.StringVar()
         row = ttk.Frame(body)
         row.grid(row=0, column=0, sticky="ew")
-        ttk.Label(row, text="Nombre").pack(side="left", padx=(0, 8))
+        ttk.Label(row, text="1. Nombre").pack(side="left", padx=(0, 8))
         ttk.Entry(row, textvariable=self.name).pack(side="left", fill="x", expand=True)
         self.name.trace_add("write", lambda *_: self._change())
 
         row = ttk.Frame(body)
         row.grid(row=1, column=0, sticky="ew", pady=(9, 14))
         ttk.Label(row, textvariable=self.target_label, wraplength=310).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="Capturar ventana", command=self._capture_target).pack(side="right")
-        ttk.Label(body, text="Pasos", font=("Segoe UI", 10, "bold")).grid(row=2, column=0, sticky="w")
+        ttk.Button(row, text="2. Capturar ventana…", command=self._capture_target).pack(side="right")
+        ttk.Label(body, text="3. Pasos de la secuencia", font=("Segoe UI", 10, "bold")).grid(row=2, column=0, sticky="w")
 
         timeline = ttk.Frame(body)
         timeline.grid(row=3, column=0, sticky="nsew", pady=(4, 7))
@@ -96,25 +98,19 @@ class TASEditor:
 
         row = ttk.Frame(body)
         row.grid(row=5, column=0, sticky="ew")
-        for index, (label, action) in enumerate((
-            ("+ Clic", self._mark_click),
-            ("+ Teclas", lambda: self._key_step(None)),
-            ("+ Espera", lambda: self._wait_step(None)),
-            ("Editar", self._edit),
-            ("Subir", lambda: self._move(-1)),
-            ("Bajar", lambda: self._move(1)),
-            ("Quitar", self._remove),
-        )):
-            ttk.Button(row, text=label, command=action).grid(
-                row=index // 4, column=index % 4, sticky="ew", padx=(0, 4), pady=(0, 4),
-            )
+        ttk.Button(row, text="+ Añadir paso…", command=self._step_form).pack(side="left", padx=(0, 9))
+        for label, action in (
+            ("Editar…", self._edit), ("Duplicar", self._duplicate),
+            ("Subir", lambda: self._move(-1)), ("Bajar", lambda: self._move(1)), ("Quitar", self._remove),
+        ):
+            ttk.Button(row, text=label, command=action).pack(side="left", padx=(0, 4))
 
         row = ttk.Frame(body)
         row.grid(row=6, column=0, sticky="ew", pady=(12, 0))
         row.columnconfigure(1, weight=1)
         save = ttk.Button(row, text="Guardar", command=self._save)
         save.grid(row=0, column=0, sticky="w")
-        ttk.Button(row, text="Asignar voz…", command=self._voice).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Button(row, text="Entrenar frase de voz…", command=self._voice).grid(row=1, column=0, sticky="w", pady=(4, 0))
         ttk.Button(row, text="Ejecutar todo", command=self._run).grid(row=0, column=1, sticky="e")
         ttk.Button(row, text="Probar paso", command=self._test_step).grid(row=1, column=1, sticky="e", pady=(4, 0))
 
@@ -175,7 +171,8 @@ class TASEditor:
         self._show_target()
         self._refresh_steps()
         self.dirty = False
-        self.status.set("Zero activa la ventana guardada. F8 detiene la ejecución.")
+        self.status.set("Pulsa F8 para detener la secuencia." if data else
+                        "Pon un nombre, captura la ventana de destino y añade el primer paso.")
 
     def _new(self):
         if self._may_discard():
@@ -257,6 +254,8 @@ class TASEditor:
             detail = f"Clic en X {point['x']}, Y {point['y']} respecto a la ventana."
         elif step["kind"] == "key":
             detail = f"Presionar {step['keys'].upper()}."
+        elif step["kind"] == "text":
+            detail = f"Escribir «{self._text_preview(step['text'])}» en el campo activo."
         else:
             detail = f"Esperar {step['seconds']:g} segundos."
         self.preview.set(f"Paso {index + 1}: {detail}")
@@ -276,6 +275,8 @@ class TASEditor:
                 label, detail = "Clic", f"X {point['x']} · Y {point['y']}"
             elif kind == "key":
                 label, detail = "Teclas", step["keys"].upper()
+            elif kind == "text":
+                label, detail = "Texto", self._text_preview(step["text"])
             else:
                 label, detail = "Espera", f"{step['seconds']:g} s"
             self.timeline.insert("", "end", str(index), text=str(index + 1), values=(label, detail))
@@ -296,39 +297,142 @@ class TASEditor:
         self._refresh_steps(index)
         self.status.set("Paso actualizado.")
 
-    def _mark_click(self, index=None):
-        if self.target is None:
-            self.status.set("Captura primero la ventana de destino.")
+    @staticmethod
+    def _text_preview(text):
+        return text if len(text) <= 52 else f"{text[:49]}…"
+
+    def _step_form(self, index=None):
+        if self.pending:
             return
-        self._capture_after(
-            "Tras aceptar, activa la ventana y deja el puntero sobre el objetivo. No hagas clic.",
-            lambda: tas.capture_click(self.target),
-            lambda step: self._set_step(step, index),
-        )
+        if index is None and len(self.steps) >= 30:
+            self.status.set("Cada secuencia admite hasta 30 pasos.")
+            return
+        step = self.steps[index] if index is not None else {}
+        labels = {
+            "Clic con el cursor": "cursor",
+            "Clic por coordenadas": "click",
+            "Pulsar teclas": "key",
+            "Escribir texto": "text",
+            "Esperar": "wait",
+        }
+        hints = {
+            "cursor": "Activa la ventana y deja el cursor sobre el control. Zero guardará el punto sin pulsarlo.",
+            "click": "Introduce X e Y en píxeles desde la esquina superior izquierda de la ventana.",
+            "key": "Escribe una tecla o un atajo. Por ejemplo: Ctrl+S, Enter o Tab.",
+            "text": "Zero escribirá esta línea en el campo activo. Añade un clic antes si necesitas seleccionar el campo.",
+            "wait": "Indica cuántos segundos debe esperar Zero antes del paso siguiente.",
+        }
+        dialog = tk.Toplevel(self.window)
+        dialog.title("Zero · Editar paso" if step else "Zero · Añadir paso")
+        dialog.transient(self.window)
+        dialog.resizable(False, False)
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+        body = ttk.Frame(dialog, padding=18)
+        body.pack()
+        choice = tk.StringVar(master=dialog, value=next(
+            label for label, kind in labels.items() if kind == step.get("kind", "cursor")
+        ))
+        picker = ttk.Combobox(body, state="readonly", textvariable=choice, values=tuple(labels), width=40)
+        picker.pack(fill="x")
+        help_text = tk.StringVar(master=dialog)
+        ttk.Label(body, textvariable=help_text, wraplength=350, justify="left").pack(fill="x", pady=(8, 12))
+        fields = ttk.Frame(body)
+        fields.pack(fill="x")
+        value = tk.StringVar(master=dialog)
+        extra = tk.StringVar(master=dialog)
+        label_one = ttk.Label(fields)
+        label_two = ttk.Label(fields, text="Y")
+        first = ttk.Entry(fields, textvariable=value, width=22)
+        second = ttk.Entry(fields, textvariable=extra, width=12)
+        fields.columnconfigure(1, weight=1)
+        error = tk.StringVar(master=dialog)
+        ttk.Label(body, textvariable=error, wraplength=350).pack(fill="x", pady=(6, 2))
 
-    def _key_step(self, index):
-        keys = simpledialog.askstring(
-            "Teclas", "Escribe una tecla o combinación. Ejemplos Ctrl+S, Enter",
-            initialvalue=self.steps[index]["keys"] if index is not None else "", parent=self.window,
-        )
-        if keys is not None:
+        def show_fields(_event=None):
+            kind = labels[choice.get()]
+            help_text.set(hints[kind])
+            error.set("")
+            for widget in (label_one, label_two, first, second):
+                widget.grid_remove()
+            point = step.get("point", {})
+            value.set({
+                "click": str(point.get("x", "")), "key": step.get("keys", ""),
+                "text": step.get("text", ""), "wait": str(step.get("seconds", 0.5)),
+            }.get(kind, ""))
+            extra.set(str(point.get("y", "")))
+            if kind != "cursor":
+                label_one.configure(text={"click": "X", "key": "Teclas", "text": "Texto", "wait": "Segundos"}[kind])
+                label_one.grid(row=0, column=0, sticky="w", padx=(0, 6))
+                first.grid(row=0, column=1, sticky="ew")
+                if kind == "click":
+                    label_two.grid(row=0, column=2, padx=(8, 6))
+                    second.grid(row=0, column=3)
+                if _event is not None:
+                    first.focus_set()
+
+        def save(_event=None):
+            kind = labels[choice.get()]
+            if kind in {"cursor", "click"}:
+                if self.target is None:
+                    error.set("Captura primero la ventana de destino en el editor.")
+                    return
+                try:
+                    coordinates = (int(value.get()), int(extra.get())) if kind == "click" else None
+                    if coordinates and min(coordinates) < 0:
+                        raise ValueError
+                except ValueError:
+                    error.set("Introduce coordenadas X e Y enteras y positivas.")
+                    return
+                dialog.destroy()
+                self._mark_click(index, coordinates)
+                return
             try:
-                self._set_step({"kind": "key", "keys": tas.validate_keys(keys)}, index)
+                if kind == "wait":
+                    try:
+                        seconds = float(value.get().replace(",", "."))
+                    except ValueError:
+                        raise ValueError("Escribe los segundos como número. Por ejemplo, 0,5.") from None
+                    data = {"kind": kind, "seconds": seconds}
+                elif kind == "key":
+                    data = {"kind": kind, "keys": value.get()}
+                else:
+                    data = {"kind": kind, "text": value.get()}
+                prepared = tas.validate_step(data)
             except ValueError as exc:
-                self.status.set(str(exc))
+                error.set(str(exc))
+                return
+            dialog.destroy()
+            self._set_step(prepared, index)
 
-    def _wait_step(self, index):
-        seconds = simpledialog.askfloat(
-            "Espera", "Segundos de espera", minvalue=0.05, maxvalue=15,
-            initialvalue=self.steps[index]["seconds"] if index is not None else 0.5, parent=self.window,
-        )
-        if seconds is not None:
-            self._set_step({"kind": "wait", "seconds": seconds}, index)
+        picker.bind("<<ComboboxSelected>>", show_fields)
+        dialog.bind("<Return>", save)
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(8, 0))
+        confirm = ttk.Button(buttons, text="Guardar paso" if step else "Añadir paso", command=save)
+        confirm.pack(side="right")
+        ttk.Button(buttons, text="Cancelar", command=dialog.destroy).pack(side="right", padx=(0, 6))
+        show_fields()
+        style_editor(dialog, confirm)
+        dialog.grab_set()
+        picker.focus_set()
+
+    def _mark_click(self, index, coordinates):
+        target = self.target
+        prompt = ("Tras aceptar, activa la ventana de destino. Se comprobarán las coordenadas en 3 segundos."
+                  if coordinates is not None else
+                  "Tras aceptar, activa la ventana y deja el puntero sobre el objetivo. No hagas clic.")
+        self._capture_after(prompt, lambda: tas.capture_click(target, coordinates),
+                            lambda step: self._set_step(step, index))
 
     def _edit(self):
         index = self._require_step()
         if index is not None:
-            {"click": self._mark_click, "key": self._key_step, "wait": self._wait_step}[self.steps[index]["kind"]](index)
+            self._step_form(index)
+
+    def _duplicate(self):
+        index = self._require_step()
+        if index is not None:
+            self._set_step(self.steps[index], None)
 
     def _move(self, delta):
         index = self._require_step()

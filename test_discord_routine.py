@@ -8,6 +8,69 @@ from core.voice_intent import DISCORD_CALL, DISCORD_QUESTION, discord_channel_an
 from core.wake_word import spoken_command
 
 
+class DiscordScreenShareTests(unittest.TestCase):
+    @staticmethod
+    def _discord_control(kind, label="", *, aria_role=""):
+        element = SimpleNamespace(control_type=kind, element=SimpleNamespace(CurrentAriaRole=aria_role))
+        return mock.Mock(window_text=mock.Mock(return_value=label), element_info=element,
+                         is_visible=mock.Mock(return_value=True), is_enabled=mock.Mock(return_value=True),
+                         children=mock.Mock(return_value=[]))
+
+    def _screen_picker(self):
+        share = self._discord_control("Button")
+        share.iface_toggle.CurrentToggleState = 0
+        label = self._discord_control("Text", "Compartir pantalla", aria_role="description")
+        label.parent.return_value.children.return_value = [share, label]
+
+        tab = self._discord_control("TabItem", "Pantalla completa")
+        dialog = self._discord_control("Window")
+        tab.parent.return_value = dialog
+        primary = self._discord_control("Button", "Pantalla 1")
+        secondary = self._discord_control("Button", "Pantalla 2")
+        dialog.descendants.return_value = [secondary, primary]
+
+        window = self._discord_control("Window")
+        window.descendants.side_effect = lambda *, control_type: {
+            "Button": [share],
+            "Text": [label],
+            "TabItem": [tab] if share.iface_toggle.Toggle.called else [],
+        }[control_type]
+        return window, share, tab, primary, secondary
+
+    def test_starts_only_screen_one_and_checks_new_accessibility_tree(self):
+        from comtypes import COMError
+
+        from core import discord_routine as routine
+
+        window, share, tab, primary, secondary = self._screen_picker()
+        live = self._discord_control("Window")
+        live.descendants.return_value = [self._discord_control("Button", "Dejar de transmitir")]
+        returning_to_call = COMError(-2147220991, "UIA element no longer available", None)
+        current_window = mock.Mock(side_effect=[window, returning_to_call, live])
+        with mock.patch.object(routine.autonomy, "stopped", return_value=False):
+            _, status = routine._share_screen_in_window(
+                current_window, 2, background=True, took_focus=lambda: False,
+            )
+        self.assertEqual(status, "verified")
+        share.iface_toggle.Toggle.assert_called_once()
+        share.iface_invoke.Invoke.assert_not_called()
+        tab.iface_selection_item.Select.assert_called_once()
+        primary.iface_invoke.Invoke.assert_called_once()
+        secondary.iface_invoke.Invoke.assert_not_called()
+
+    def test_aborts_before_starting_if_discord_activates(self):
+        from core import discord_routine as routine
+
+        window, share, _, primary, secondary = self._screen_picker()
+        with mock.patch.object(routine.autonomy, "stopped", return_value=False):
+            _, status = routine._share_screen_in_window(
+                lambda: window, 2, background=True, took_focus=lambda: share.iface_toggle.Toggle.called,
+            )
+        self.assertEqual(status, "focus_changed")
+        primary.iface_invoke.Invoke.assert_not_called()
+        secondary.iface_invoke.Invoke.assert_not_called()
+
+
 class DiscordRoutineTests(unittest.TestCase):
     def test_connection_requires_voice_indicator_and_target_in_same_panel(self):
         from core.discord_routine import _voice_connection_visible

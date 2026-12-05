@@ -1,23 +1,54 @@
-"""Detecta la frase de activación y resuelve órdenes de voz con Moonshine."""
+"""Detecta la frase de activación y resuelve órdenes de voz."""
 
 from __future__ import annotations
 
 import json
 import os
 import time
+from concurrent.futures import Future
+from queue import Empty, Queue
 
-from core.voice_intent import CLOSE_POPUP, DISCORD_CALL, FOLLOWUP_CHOICES, followup_answer, normalize, resolve_command
+from core.voice_intent import (
+    CLOSE_POPUP, DISCORD_CALL, FOLLOWUP_CHOICES, OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS, PLAY_EXPLOSION, SHUTDOWN_CANCEL,
+    WINDOWS_SHUTDOWN, followup_answer, normalize, resolve_command,
+)
 from core.voice_settings import read_settings, save_settings
 
 COMMAND_TIMEOUT = 5
 FOLLOWUP_TIMEOUT = 8
 IDLE_NOTICE = "voice_idle"
 LISTENER_STATUS = {"state": "iniciando", "device": "", "error": ""}
+_INPUT_REQUESTS = Queue()
+
+
+def switch_listener_input(*, usb_pnp):
+    request = Future()
+    _INPUT_REQUESTS.put((usb_pnp, request))
+    try:
+        request.result(timeout=8)
+    except TimeoutError:
+        if request.cancel():
+            raise RuntimeError("Zero no respondió al cambio de micrófono.") from None
+        request.result()
+
+
+def _next_input_request():
+    while True:
+        try:
+            usb_pnp, request = _INPUT_REQUESTS.get_nowait()
+        except Empty:
+            return None
+        if request.set_running_or_notify_cancel():
+            return usb_pnp, request
 WAKE_SPELLINGS = {"hola", "oye cero", "oye zero", "hola cero", "hola zero", "ola cero", "ola zero", "hoy es cero", "hoy es zero"}
 PROFILE_SPELLINGS = {
     "cero", "zero", "hoy cero", "hoy zero", "hoy el cero", "hoy en cero",
     "oye el cero", "oye y cero",
+    # Transcripciones observadas cuando el audio coincidió con el perfil de «Oye Zero».
+    "hoy es oro", "oye cerro", "hoy es enero", "oislo", "oye eso no",
+    "oye solo", "oisdro", "oyeselo", "oye se lo",
 }
+WAKE_CONFIRMATIONS = (WAKE_SPELLINGS | PROFILE_SPELLINGS) - {"hola", "cero", "zero"}
 
 _COMMAND_VARIANTS = {
     "sierra": CLOSE_POPUP,
@@ -48,6 +79,12 @@ _CATALOG_VARIANTS = {
     "abre task en steam": "juega a dusk en steam",
     "abre teams": "abre microsoft teams",
     "ahora es administrador de hypervie": "abre administrador de hyper v",
+    "ahora es fortnite": "abre fortnite",
+    "aura informate": "abre fortnite",
+    "aura y fortnite": "abre fortnite",
+    "aure for mate": "abre fortnite",
+    "aure for night": "abre fortnite",
+    "aure fort knight": "abre fortnite",
     "aure nieto tomat": "abre nier automata",
     "g. aurex otta y miami en steam": "juega a hotline miami en steam",
     "juega a blasfemus en steam": "juega a blasphemous en steam",
@@ -71,10 +108,18 @@ def default_aliases(command: str) -> tuple[str, ...]:
 
 
 def editable_commands() -> tuple[str, ...]:
-    from core.voice_intent import TARGETS
+    from core.voice_intent import (
+        DISCORD_CALL_CONTROLS, DISCORD_STOP_SHARE_PHRASES, OPEN_DISCORD_SHARE, PLAY_OPERA_MUSIC,
+        TARGETS, WINDOWS_DEVICE_COMMANDS,
+    )
 
     commands = set(_COMMAND_VARIANTS.values()) | set(_CATALOG_VARIANTS.values())
-    commands |= set(FOLLOWUP_CHOICES) | {"que hora es", "que dia es hoy"}
+    commands |= set(FOLLOWUP_CHOICES) | {"que hora es", "que dia es hoy", "llamada disco", OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS}
+    commands.update({OPEN_DISCORD_SHARE, CLOSE_POPUP, PLAY_EXPLOSION, PLAY_OPERA_MUSIC})
+    commands.update(DISCORD_STOP_SHARE_PHRASES)
+    commands.update(DISCORD_CALL_CONTROLS)
+    commands.update(WINDOWS_DEVICE_COMMANDS)
+    commands.update(command for _, choices in FOLLOWUP_CHOICES.values() for command in choices.values())
     commands |= {f"abre {canonical}" for canonical in TARGETS}
     commands |= {
         "abre descargas", "abre documentos", "abre escritorio", "abre imagenes",
@@ -132,13 +177,9 @@ def spoken_command(text: str) -> str | None:
     return resolve_command(learned, exact_only=True) if learned and learned not in overrides else None
 
 
-def wake_candidate(text: str) -> str | None:
-    plain = normalize(text).strip(" .")
-    if plain in WAKE_SPELLINGS:
-        return "literal"
-    if plain in PROFILE_SPELLINGS:
-        return "perfil"
-    return None
+def confirms_wake(text: str) -> bool:
+    phrase = " ".join(normalize(text).replace(".", " ").split())
+    return phrase in WAKE_CONFIRMATIONS
 
 
 def voice_trace_line(stage: str, text: str, decision: str) -> str:
@@ -151,134 +192,255 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
         import numpy as np
         import sounddevice as audio
         from core.moonshine_asr import MODEL_LABEL, SpeechChunks, load_transcriber, transcribe
-        from core.voice_profile import CALIBRATING, WAKE_DIAGNOSTIC, WakeAudioGain, input_device, matches_profile
+        from core import voice_acoustic
+        from core.voice_hud import wake_allowed_on_monitor
+        from core.voice_profile import (
+            WAKE_DIAGNOSTIC, WakeAudioGain, compare_wake_audio, input_device, matches_profile, wake_threshold,
+        )
 
-        recognizer = load_transcriber()
     except Exception as exc:
         LISTENER_STATUS.update(state="error", error=str(exc))
-        log(f"Activación por voz no disponible (Moonshine): {exc}")
+        log(f"Activación por voz no disponible: {exc}")
         return
 
+    recognizer = None
+
+    def transcribe_clip(clip, rate):
+        nonlocal recognizer
+        if recognizer is None:
+            recognizer = load_transcriber()
+        return transcribe(recognizer, clip, rate)
+
+    def trace_enabled():
+        return read_settings()["trace"] is not False and os.getenv("ZERO_VOICE_TRACE") != "0"
+
     def trace(stage, heard, decision):
-        enabled = read_settings()["trace"]
-        # Activa por defecto: es la única forma de saber qué oyó Zero.
-        if enabled is False or os.getenv("ZERO_VOICE_TRACE") == "0":
-            return
-        log(voice_trace_line(stage, heard, decision))
+        if trace_enabled():
+            log(voice_trace_line(stage, heard, decision))
+
+    def log_rejection(reason):
+        log(f"Voz [orden acústica] descartada: {reason}")
+
+    last_verification_error = float("-inf")
+
+    def verify_wake(clip, rate):
+        nonlocal last_verification_error
+        try:
+            heard = transcribe_clip(clip, rate)
+        except Exception as exc:
+            now = time.monotonic()
+            if now - last_verification_error >= 30:
+                log(f"Voz [activación] no se pudo comprobar la transcripción: {exc}")
+                last_verification_error = now
+            return False
+        accepted = confirms_wake(heard)
+        trace("confirmación de activación", heard, "aceptada" if accepted else "descartada")
+        return accepted
 
     last_error = None
+    current_pnp = False
+    pending_input = None
     while True:
         active = False
         pending_prompt = None
         idle_notified = False
-        wake_fragment = None
         deadline = 0.0
+        if pending_input is None:
+            pending_input = _next_input_request()
+        usb_pnp = pending_input[0] if pending_input is not None else current_pnp
+        threshold = wake_threshold(usb_pnp=usb_pnp)
         try:
-            device_index, device = input_device(audio)
+            device_index, device = input_device(audio, usb_pnp=usb_pnp)
             rate = int(device["default_samplerate"])
             block = rate // 20
             gain = WakeAudioGain()
-            chunks = SpeechChunks(rate, block)
+            chunks = SpeechChunks(rate, block, minimum_onset=48.0 if usb_pnp else 75.0)
+            was_acoustic_practice = False
+            last_alignment_log = float("-inf")
+            last_sequence_log = float("-inf")
             with audio.RawInputStream(samplerate=rate, channels=1, dtype="int16", device=device_index) as stream:
-                LISTENER_STATUS.update(state="escuchando", device=device["name"], error="")
-                log(f"Escuchando «Hola» o «Oye Zero» en {device['name']} con {MODEL_LABEL}")
+                LISTENER_STATUS.update(state="escuchando", device=device["name"], error="", usb_pnp=usb_pnp)
+                log(f"Escuchando «Oye Zero» en {device['name']} con perfil acústico y confirmación {MODEL_LABEL}")
                 last_error = None
+                if pending_input is not None:
+                    current_pnp = usb_pnp
+                    pending_input[1].set_result(None)
+                    pending_input = None
                 while True:
+                    pending_input = _next_input_request()
+                    if pending_input is not None:
+                        if session is not None:
+                            session.clear()
+                        break
                     data, overflow = stream.read(block)
                     raw = bytes(data)
                     now = time.monotonic()
-                    diagnostic = WAKE_DIAGNOSTIC.active()
+                    acoustic_practice = WAKE_DIAGNOSTIC.acoustic_active()
+                    if acoustic_practice != was_acoustic_practice:
+                        chunks.reset()
+                        was_acoustic_practice = acoustic_practice
+                    diagnostic = acoustic_practice or WAKE_DIAGNOSTIC.active()
                     if diagnostic:
                         WAKE_DIAGNOSTIC.observe(raw, overflow)
-                    if overflow or CALIBRATING.is_set():
+                    if overflow:
                         chunks.reset()
-                        wake_fragment = None
                         continue
                     if active and (diagnostic or (session is not None and not session.is_set())):
                         active = False
                         pending_prompt = None
                         chunks.reset()
+                    if pending_prompt == WINDOWS_SHUTDOWN and now >= deadline:
+                        pending_prompt = None
+                        active = False
+                        chunks.reset()
+                        if session is not None:
+                            session.clear()
+                        on_command(SHUTDOWN_CANCEL)
+                        continue
 
                     samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
                     rms = float(np.sqrt(np.mean((samples - samples.mean()) ** 2)))
-                    if active and is_busy is not None and is_busy():
+                    if active and pending_prompt != WINDOWS_SHUTDOWN and is_busy is not None and is_busy():
                         idle_notified = False
                         deadline = now + COMMAND_TIMEOUT
+                    if active and now >= deadline and not chunks.parts:
+                        pending_prompt = None
+                        if session is None:
+                            active = False
+                            on_command("")
+                        elif idle_notified:
+                            session.clear()
+                            active = False
+                            log("Voz: popup cerrado tras dos esperas sin orden")
+                            on_command(CLOSE_POPUP)
+                        else:
+                            on_command(IDLE_NOTICE)
+                            idle_notified = True
+                            deadline = now + COMMAND_TIMEOUT
                     if active and on_level:
                         on_level(min(1.0, max(0.0, (rms - 60) / 1800)))
                     clip = chunks.feed(gain.apply(raw), rms)
                     if clip is None:
-                        if active and now >= deadline and not chunks.parts:
-                            pending_prompt = None
-                            if session is None:
-                                active = False
-                                on_command("")
-                            elif idle_notified:
-                                session.clear()
-                                active = False
-                                log("Voz: popup cerrado tras dos esperas sin orden")
-                                on_command(CLOSE_POPUP)
-                            else:
-                                on_command(IDLE_NOTICE)
-                                idle_notified = True
-                                deadline = now + COMMAND_TIMEOUT
                         continue
 
-                    heard = transcribe(recognizer, clip, rate)
+                    if acoustic_practice:
+                        WAKE_DIAGNOSTIC.acoustic_clip(clip, rate, verify_wake=verify_wake)
+                        continue
+
+                    if pending_prompt == WINDOWS_SHUTDOWN:
+                        answer = voice_acoustic.recognize_shutdown_answer(clip, rate)
+                        pending_prompt = None
+                        active = False
+                        chunks.reset()
+                        if session is not None:
+                            session.clear()
+                        on_command(answer or SHUTDOWN_CANCEL)
+                        continue
+
+                    settings = read_settings()
+                    acoustic_only = settings.get("acoustic_only", True)
+                    acoustic_command = None
+                    if active and not diagnostic:
+                        acoustic_command = voice_acoustic.recognize_command(
+                            clip, rate, on_rejection=log_rejection if trace_enabled() else None,
+                            allow_close_tail=True,
+                        )
+                    acoustic_wake = False
+                    comparison = None
+                    if not active and not diagnostic:
+                        if trace_enabled():
+                            comparison = compare_wake_audio(clip, rate, threshold=threshold)
+                            if comparison is not None:
+                                acoustic_wake = comparison.accepted
+                                if (comparison.fixed >= threshold and not acoustic_wake
+                                        and now - last_sequence_log >= 5):
+                                    log(f"Voz [activación acústica] descartada por secuencia: "
+                                        f"similitud={comparison.fixed:.3f}, secuencia={comparison.temporal:.3f}")
+                                    last_sequence_log = now
+                                if ((comparison.fixed >= threshold) != comparison.aligned_accepted
+                                        and now - last_alignment_log >= 5):
+                                    log(f"Voz [alineación en prueba] {device['name']}: "
+                                        f"actual={comparison.fixed:.3f}, alineado={comparison.aligned:.3f}")
+                                    last_alignment_log = now
+                        else:
+                            acoustic_wake = matches_profile(clip, rate, threshold=threshold)
+                    if WAKE_DIAGNOSTIC.acoustic_active():
+                        continue
                     if not active:
-                        plain_wake = normalize(heard).strip(" .")
                         if diagnostic:
+                            heard = transcribe_clip(clip, rate)
                             WAKE_DIAGNOSTIC.heard(heard)
                             if heard and WAKE_DIAGNOSTIC.command(heard, spoken_command(heard)):
                                 continue
-                        if plain_wake in {"oye", "ola"}:
-                            wake_fragment = (plain_wake, now)
+                            WAKE_DIAGNOSTIC.decision(confirms_wake(heard))
                             continue
-                        if wake_fragment and plain_wake in {"cero", "zero"} and now - wake_fragment[1] <= 1.25:
-                            heard = f"{wake_fragment[0]} {plain_wake}"
-                        if plain_wake:
-                            wake_fragment = None
-                        candidate = wake_candidate(heard)
-                        if candidate is None:
+                        if not acoustic_wake:
                             continue
-                        accepted = candidate == "literal" or matches_profile(clip, rate)
-                        trace("activación", heard, "aceptada" if accepted else "descartada")
-                        if diagnostic:
-                            WAKE_DIAGNOSTIC.decision(accepted)
-                        elif accepted:
-                            if session is not None:
-                                session.set()
-                            active = True
-                            idle_notified = False
-                            deadline = now + COMMAND_TIMEOUT
-                            log("Activación de voz confirmada")
-                            on_wake()
+                        if not wake_allowed_on_monitor(settings.get("wake_monitor", "any")):
+                            if trace_enabled():
+                                log("Voz [activación] descartada: la ventana en foco está fuera del monitor configurado")
+                            continue
+                        if comparison is not None:
+                            log(f"Voz [activación acústica] patrón coincide, pendiente de transcripción: Oye Zero · "
+                                f"{device['name'].strip()} · similitud {comparison.fixed:.3f}/{threshold:.2f} "
+                                f"· secuencia {comparison.temporal:.3f}")
+                        if not verify_wake(clip, rate):
+                            continue
+                        if session is not None:
+                            session.set()
+                        active = True
+                        idle_notified = False
+                        deadline = time.monotonic() + COMMAND_TIMEOUT
+                        log("Activación de voz confirmada")
+                        on_wake()
                         continue
 
                     if session is not None and not session.is_set():
                         active = False
                         pending_prompt = None
                         continue
-                    if not heard:
-                        trace("orden", "", "sin transcripción")
+                    heard = transcribe_clip(clip, rate) if not acoustic_command and not acoustic_only else ""
+                    if acoustic_command:
+                        command = acoustic_command
+                    elif heard:
+                        command = spoken_command(heard)
+                    else:
+                        if not acoustic_only:
+                            trace("orden", "", "sin transcripción")
                         continue
-                    command = spoken_command(heard)
-                    if command == CLOSE_POPUP:
-                        trace("orden", heard, "cerrar ventana")
+                    if command in {CLOSE_POPUP, OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS}:
+                        if acoustic_command and trace_enabled():
+                            log(f"Voz [orden acústica] patrón aceptado: {command}")
+                        elif not acoustic_command:
+                            trace("orden", heard, f"aceptada: {command}")
                         if session is not None:
                             session.clear()
                         active = False
                         pending_prompt = None
-                        on_command(CLOSE_POPUP)
+                        on_command(command)
                         continue
 
                     if pending_prompt is not None:
-                        answer = followup_answer(pending_prompt, heard)
-                        trace("respuesta", heard, f"aceptada: {answer}" if answer else "descartada")
-                        if answer is None and pending_prompt == DISCORD_CALL and now < deadline:
+                        if acoustic_command:
+                            choices = FOLLOWUP_CHOICES[pending_prompt][1].values()
+                            answer = next(
+                                (choice for choice in dict.fromkeys(choices)
+                                 if acoustic_command == choice or acoustic_command == resolve_voice_action(choice)),
+                                None,
+                            )
+                            if trace_enabled():
+                                result = f"patrón aceptado: {answer}" if answer else "fuera de las opciones"
+                                log(f"Voz [respuesta acústica] {result}")
+                        else:
+                            answer = followup_answer(pending_prompt, heard)
+                            trace("respuesta", heard, f"aceptada: {answer}" if answer else "descartada")
+                        if answer is None and now < deadline:
                             continue
                         pending_prompt = None
                         command = answer
+                    elif acoustic_command:
+                        if trace_enabled():
+                            log(f"Voz [orden acústica] patrón aceptado: {command}")
                     else:
                         trace("orden", heard, f"aceptada: {command}" if command else "descartada")
 
@@ -290,8 +452,12 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                             deadline = now + FOLLOWUP_TIMEOUT
                         else:
                             deadline = now + COMMAND_TIMEOUT
-                    on_command(command)
+                        on_command(command)
         except Exception as exc:
+            if pending_input is not None:
+                pending_input[1].set_exception(exc)
+                pending_input = None
+                continue
             LISTENER_STATUS.update(state="error", error=str(exc))
             if session is not None:
                 session.clear()

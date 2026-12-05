@@ -20,9 +20,8 @@ from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Lock
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+import httpx
 
 from core.voice_intent import DISCORD_CHANNELS, normalize
 
@@ -211,19 +210,15 @@ async def _connect(client_id):
     raise DiscordRPCError("Abre Discord de escritorio y vuelve a pedir el canal.")
 
 
-class _NoTokenRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
-
-
 def _request_token(client_id, **grant):
-    request = Request(
-        _TOKEN_URL, data=urlencode({"client_id": client_id, **grant}).encode(),
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
     try:
-        with build_opener(_NoTokenRedirect()).open(request, timeout=8) as response:
-            token = json.loads(response.read(64_000))
+        response = httpx.post(
+            _TOKEN_URL, data={"client_id": client_id, **grant}, timeout=8, follow_redirects=False,
+        )
+        response.raise_for_status()
+        if len(response.content) > 64_000:
+            raise ValueError
+        token = response.json()
         if not (
             "rpc" in token["scope"].split()
             and isinstance(token["access_token"], str) and token["access_token"]
@@ -231,11 +226,11 @@ def _request_token(client_id, **grant):
             and int(token["expires_in"]) > 0
         ):
             raise ValueError
-    except HTTPError as exc:
+    except httpx.HTTPStatusError as exc:
         hint = ("Revisa el acceso RPC de la aplicación y que esté configurada como cliente público."
-                if 400 <= exc.code < 500 else "Inténtalo de nuevo cuando Discord esté disponible.")
+                if 400 <= exc.response.status_code < 500 else "Inténtalo de nuevo cuando Discord esté disponible.")
         raise DiscordRPCError(f"Discord rechazó la autorización OAuth2. {hint}") from None
-    except (URLError, OSError, ValueError, KeyError, AttributeError, TypeError):
+    except (httpx.RequestError, OSError, ValueError, KeyError, AttributeError, TypeError):
         raise DiscordRPCError("No pude obtener una autorización RPC válida de Discord.") from None
     return {
         "access_token": token["access_token"], "refresh_token": token["refresh_token"],
@@ -367,7 +362,7 @@ async def _join(config, name, check_running):
         )
         try:
             await rpc.command("SELECT_VOICE_CHANNEL", {
-                "channel_id": target, "timeout": 7000, "navigate": False, "force": False,
+                "channel_id": target, "navigate": False,
             }, wait=9)
         except DiscordRPCError as exc:
             if exc.code == 5003:
@@ -384,8 +379,7 @@ async def _join(config, name, check_running):
         return unverified
 
 
-def join_linked_discord(name, check_running):
-    """Devuelve None si todavía no se ha vinculado una aplicación."""
+def _active_config(check_running):
     with _TOKEN_LOCK:
         config = _load_config()
         if config is None:
@@ -396,4 +390,31 @@ def join_linked_discord(name, check_running):
                 config["client_id"], grant_type="refresh_token", refresh_token=config["refresh_token"],
             ))
             _save_config(config)
-    return asyncio.run(_join(config, name, check_running))
+    return config
+
+
+def join_linked_discord(name, check_running):
+    """Devuelve None si todavía no se ha vinculado una aplicación."""
+    config = _active_config(check_running)
+    return asyncio.run(_join(config, name, check_running)) if config is not None else None
+
+
+async def _leave(config, check_running):
+    async with _connect(config["client_id"]) as rpc:
+        await _authenticate(rpc, config)
+        if not await rpc.command("GET_SELECTED_VOICE_CHANNEL"):
+            return "No estás en una llamada de Discord.", "not_connected"
+        check_running()
+        await rpc.command("SELECT_VOICE_CHANNEL", {"channel_id": None, "navigate": False})
+        for _ in range(12):
+            if not await rpc.command("GET_SELECTED_VOICE_CHANNEL"):
+                return "Discord confirmó que saliste de la llamada.", "verified"
+            await asyncio.sleep(0.15)
+        return "No pude confirmar que salieras de la llamada.", "unverified"
+
+
+def leave_linked_discord(check_running):
+    config = _active_config(check_running)
+    if config is None:
+        return "Vincula Discord para salir de la llamada por voz.", "not_linked"
+    return asyncio.run(_leave(config, check_running))

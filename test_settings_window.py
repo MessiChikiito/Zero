@@ -58,6 +58,71 @@ class SettingsWindowTests(unittest.TestCase):
             self.assertEqual(app_settings.voice_style(), key)
         self.assertEqual(update.call_args_list, [mock.call(key) for key in STYLES])
 
+    def test_hud_editor_drag_saves_on_request_and_reset_stays_in_draft(self):
+        from types import SimpleNamespace
+
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(1)
+        window.hud_editor_button.invoke()
+        self.root.update()
+        editor = window._hud_editor
+        x, y, width, height = editor._screen[-1]
+        editor._begin_drag(SimpleNamespace(x=x + width / 2, y=y + height / 2))
+        editor._move_panel(SimpleNamespace(x=x + width / 2 - 100, y=y + height / 2 + 60))
+        editor._end_drag(None)
+        editor.variables["tilt_pct"].set("-80")
+        editor.variables["edge_color"].set("#3290ff")
+        self.root.update()
+        self.assertLess(editor._collect().x_pct, 100)
+        self.assertGreater(editor._collect().y_pct, 0)
+        self.assertEqual(app_settings.voice_hud_settings().tilt_pct, 100)
+
+        editor.save_button.invoke()
+        self.assertEqual(app_settings.voice_hud_settings(), editor._collect())
+        editor._restore()
+        self.root.update()
+        self.assertEqual(editor._collect().tilt_pct, 100)
+        self.assertEqual(app_settings.voice_hud_settings().tilt_pct, -80)
+
+    def test_hud_settings_ignore_invalid_values_without_losing_other_preferences(self):
+        from core.hud_settings import HudSettings
+
+        app_settings.save_settings({"log_enabled": False, "voice_style": "cube", "voice_hud": {
+            "monitor": r"\\.\DISPLAY6", "scale_pct": 9999, "motion": False, "edge_color": "invalid",
+            "tilt_pct": -80,
+        }})
+        self.assertEqual(app_settings.voice_hud_settings(), HudSettings(monitor=r"\\.\DISPLAY6", motion=False, tilt_pct=-80))
+        self.assertEqual(app_settings.voice_style(), "cube")
+        self.assertFalse(app_settings.activity_log_enabled())
+
+    def test_hud_editor_moves_side_at_the_same_height_and_saves_expanded_ranges(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(1)
+        window.hud_editor_button.invoke()
+        editor = window._hud_editor
+        editor.variables["y_pct"].set("37")
+        editor.variables["tilt_pct"].set("250")
+        editor.variables["curve_pct"].set("300")
+        editor.preview_mode.set("Detalle")
+        self.root.update()
+
+        editor.left_button.invoke()
+        self.root.update()
+        self.assertEqual((editor._collect().x_pct, editor._collect().y_pct), (0, 37))
+        self.assertEqual(editor.preview_mode.get(), "Pantalla")
+        editor.right_button.invoke()
+        self.root.update()
+        self.assertEqual((editor._collect().x_pct, editor._collect().y_pct), (100, 37))
+
+        editor.variables["tilt_pct"].set("-250")
+        self.root.update()
+        editor.save_button.invoke()
+        self.assertEqual(app_settings.voice_hud_settings(), editor._collect())
+        self.assertEqual(app_settings.voice_hud_settings().tilt_pct, -250)
+        self.assertEqual(app_settings.voice_hud_settings().curve_pct, 300)
+
     def test_phrases_are_saved_for_a_command(self):
         window = zero_chat.SettingsWindow(self.root)
         self.addCleanup(window.window.destroy)
@@ -91,6 +156,30 @@ class SettingsWindowTests(unittest.TestCase):
         window.probe.set("hazme un cafe")
         window._probe()
         self.assertIn("no ejecuta nada", window.status.get())
+
+    def test_calibration_is_available_and_voice_mode_is_saved(self):
+        open_calibration = mock.Mock()
+        window = zero_chat.SettingsWindow(self.root, open_calibration=open_calibration)
+        self.addCleanup(window.window.destroy)
+        self.assertTrue(window.acoustic_only.get())
+        window.calibration_button.invoke()
+        open_calibration.assert_called_once()
+        window.acoustic_only.set(False)
+        window._toggle_acoustic_only()
+        self.assertFalse(voice_settings.read_settings()["acoustic_only"])
+
+    def test_wake_monitor_is_configurable_without_changing_the_panel_placement(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(3)
+        self.root.update()
+        self.assertEqual(window.wake_monitor_picker.get(), "Cualquier pantalla")
+        hud = app_settings.voice_hud_settings()
+        window.wake_monitor_picker.set("Monitor principal")
+        window.wake_monitor_picker.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        self.assertEqual(voice_settings.read_settings()["wake_monitor"], "primary")
+        self.assertEqual(app_settings.voice_hud_settings(), hud)
 
     def test_log_viewer_reads_and_filters(self):
         self.logs.mkdir(parents=True, exist_ok=True)

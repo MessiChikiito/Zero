@@ -795,14 +795,14 @@ La siguiente gran meta es implementar herramientas y tool calling.
 
 ### Comandos de voz en Zero Chat
 
-Di «Hola», «Oye Zero» o «Hola Zero», espera el aviso de escucha y da la orden en los siguientes cinco segundos.
+Di la frase de activación que grabaste para «Oye Zero», espera el aviso de escucha y da la orden en los siguientes cinco segundos.
 Por ejemplo, «Abre la calculadora», «Abre el bloc de notas», «Abre pintura» o
 «Juega a Minecraft». Puedes abrir aplicaciones y juegos compatibles, sitios web,
 favoritos de Opera y carpetas conocidas. «Abre YouTube en Opera» elige el navegador.
 
 Moonshine Tiny Streaming reconoce el audio en español, localmente y en CPU.
-La activación acepta «Hola», «Oye Zero» o «Hola Zero». Tu perfil puede confirmar
-variantes cortas como «hoy cero». Las órdenes deben coincidir con una acción
+La activación requiere que coincida el perfil acústico y que la transcripción lea una variante completa
+como «oye cero» u «hoy es cero». Las órdenes deben coincidir con una acción
 o un destino conocido. Si un nombre falla, prueba un alias como «crome».
 
 En Los Papus, di «Abre Discord y conéctate a la llamada en Juegos» o «Abre Discord
@@ -836,11 +836,14 @@ respaldo y verifica el canal y el servidor visibles antes de hacer clic.
 Si Windows mantiene otra ventana en primer plano, Zero avisa y espera hasta
 12 segundos. Cambia a Discord con Alt+Tab y Zero continúa la misma orden.
 
-Para adaptar la activación a tu voz, abre **Calibrar voz** en el menú del chat
-o ejecuta `zero.bat --calibrate`. Presiona **Grabar muestra** y espera a que
-aparezca «Ahora di “Oye Zero”». Guarda al menos dos muestras en tonos cómodos.
-Zero conserva hasta ocho firmas locales en `%LOCALAPPDATA%/Zero/wake-profile-v1.npy`
-(menos de 6 KB). Las grabaciones se procesan en memoria y se descartan.
+Para adaptar la activación a tu voz, abre **Configuración → Calibración de voz**
+o ejecuta `zero.bat --calibrate`. Selecciona **Oye Zero**, pulsa **Grabar muestra**
+y di la frase cuando aparezca el aviso. Guarda al menos dos muestras. Zero
+conserva las firmas de activación y descarta las grabaciones originales.
+
+El modo acústico usa las frases que has entrenado. Puedes activar Moonshine como
+respaldo desde la misma pestaña. Para contestar por voz a «¿Juegos o Hablar?»,
+entrena ambos canales como perfiles. El aviso de voz deja pasar el ratón; responde con la frase entrenada.
 
 Órdenes predefinidas de voz, después de «Hola Zero» u «Oye Zero»:
 
@@ -856,14 +859,16 @@ sin repetir la frase de activación.
 
 ### Secuencias TAS
 
-Abre **Secuencias TAS…** desde el menú del chat o ejecuta `zero.bat --tas`.
-Captura la ventana de destino y añade clics, teclas o esperas. Para marcar un
-clic, activa esa ventana y deja el puntero sobre el control durante la captura.
-Puedes editar y reordenar los pasos, guardar la secuencia y ejecutar solo el paso
-seleccionado con **Probar paso**.
+Abre **Configuración → Comandos de voz → Crear acción TAS**. También puedes usar
+**Secuencias TAS…** desde el menú del chat o ejecutar `zero.bat --tas`. Nombra tu
+secuencia, captura la ventana de destino y pulsa **Añadir paso**. Puedes indicar
+un clic con el cursor, escribir las coordenadas X e Y relativas a la ventana,
+pulsar teclas, escribir una línea de texto o añadir una espera. Para escribir en
+un campo, añade primero un clic en ese campo si la aplicación lo requiere.
+Reordena los pasos y usa **Probar paso** para comprobar uno solo.
 
-En **Asignar voz…**, añade tus frases y comprueba qué acción activarán antes de
-guardarlas. También puedes escribir `ejecuta tas <nombre>` en el chat. Al ejecutar,
+Pulsa **Entrenar frase de voz** para abrir el perfil acústico de la secuencia
+que acabas de guardar. También puedes escribir `ejecuta tas <nombre>` en el chat. Al ejecutar,
 Zero intenta traer al frente la ventana guardada. Si Windows impide la activación,
 Zero espera hasta 12 segundos a que la actives. Si se pierde el foco o el clic ya
 no coincide con el control capturado, la secuencia se detiene.

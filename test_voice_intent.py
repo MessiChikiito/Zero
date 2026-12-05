@@ -1,8 +1,8 @@
 import unittest
 from unittest import mock
 
-from core.voice_intent import display_name, resolve_command
-from core.wake_word import spoken_command, wake_candidate
+from core.voice_intent import PLAY_EXPLOSION, display_name, resolve_command
+from core.wake_word import confirms_wake, editable_commands, spoken_command
 
 
 class VoiceIntentTests(unittest.TestCase):
@@ -50,6 +50,20 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertIsNone(resolve_command("cuéntame una historia"))
         self.assertIsNone(resolve_command(""))
 
+    def test_explosion_accepts_a_full_phrase_and_can_be_trained(self):
+        self.assertEqual(spoken_command("¡Explota!"), PLAY_EXPLOSION)
+        self.assertIsNone(spoken_command("ayer dije explota"))
+        self.assertIn(PLAY_EXPLOSION, editable_commands())
+
+    def test_opera_music_and_netflix_profile_phrases(self):
+        from core.voice_intent import OPEN_NETFLIX_MESSI, PLAY_OPERA_MUSIC
+
+        self.assertEqual(spoken_command("Pon música."), PLAY_OPERA_MUSIC)
+        self.assertEqual(spoken_command("Reproduce música en Opera"), PLAY_OPERA_MUSIC)
+        self.assertEqual(spoken_command("Abre Netflix"), OPEN_NETFLIX_MESSI)
+        self.assertEqual(spoken_command("Abre Netflix con el perfil Messi"), OPEN_NETFLIX_MESSI)
+        self.assertIsNone(spoken_command("ayer dije pon música"))
+
     def test_local_questions_and_scoped_choice_answers(self):
         from datetime import datetime
         from core.voice_intent import followup_answer, local_answer
@@ -91,6 +105,20 @@ class VoiceIntentTests(unittest.TestCase):
             with mock.patch("tools.apps._steam_game_entries", return_value=[]):
                 self.assertIsNone(spoken_command("Juega a Ultra Kill en Steam."))
 
+    def test_fortnite_transcriptions_from_voice_log(self):
+        with mock.patch("core.wake_word.read_settings", return_value={"aliases": {}}):
+            for phrase in (
+                "Aure for Night.",
+                "aure fort knight",
+                "Aura Informate.",
+                "Aure for Mate.",
+                "Aura y Fortnite.",
+                "ahora es fortnite",
+            ):
+                with self.subTest(phrase=phrase):
+                    self.assertEqual(spoken_command(phrase), "abre fortnite")
+            self.assertIsNone(spoken_command("ayer dije aura y fortnite"))
+
     def test_display_name_prefers_human_labels(self):
         self.assertEqual(display_name("minecraft"), "Minecraft")
         self.assertEqual(display_name("youtube.com"), "YouTube")
@@ -99,19 +127,17 @@ class VoiceIntentTests(unittest.TestCase):
     def test_play_verb_is_understood(self):
         self.assertEqual(resolve_command("juega a minecraft"), "abre minecraft")
 
-    def test_wake_uses_whole_phrase_and_requires_profile_for_ambiguous_words(self):
-        for phrase in ("Hola", "¡Hola!", "Hola, Zero.", "Oye cero", "Ola Cero."):
-            self.assertEqual(wake_candidate(phrase), "literal")
-        self.assertEqual(wake_candidate("hoy cero"), "perfil")
-        self.assertEqual(wake_candidate("Hoy es cero."), "literal")
-        self.assertEqual(wake_candidate("Hoy es Zero."), "literal")
-        self.assertIsNone(wake_candidate("hoy es cero grados"))
-        self.assertIsNone(wake_candidate("me dijeron que hoy es zero"))
-        self.assertEqual(wake_candidate("cero"), "perfil")
-        for phrase in ("oye quiero un café", "me dijo oye cero ayer", "hola quiero un café", "una ola cero"):
-            self.assertIsNone(wake_candidate(phrase))
+    def test_wake_transcription_requires_a_complete_variant(self):
+        for phrase in ("Hola, Zero.", "Oye cero", "Ola Cero.", "hoy cero", "Hoy es cero.", "Hoy es Zero.",
+                       "hoy es oro", "Oye, cerro.", "Hoy es enero.", "¡Oíslo!", "Oye, eso no.",
+                       "Oye, solo.", "oísdro.", "oyeselo", "oye, se lo"):
+            self.assertTrue(confirms_wake(phrase))
+        for phrase in ("", "Hola", "cero", "hoy es cero grados", "me dijo oye cero ayer", "oye quiero un café",
+                       "por eso", "hoy es enero y hace frío", "me dijo que hoy es oro", "oye eso no era para ti",
+                       "oye solo un momento", "oye se lo doy"):
+            self.assertFalse(confirms_wake(phrase))
 
-    def test_hola_alone_activates_live_listener(self):
+    def test_wake_requires_both_checks_on_the_same_clip(self):
         import threading
         from unittest.mock import Mock, patch
 
@@ -123,21 +149,23 @@ class VoiceIntentTests(unittest.TestCase):
         stream = Mock()
         stream.__enter__ = Mock(return_value=stream)
         stream.__exit__ = Mock(return_value=False)
-        stream.read.return_value = (bytes(1600), False)
+        stream.read.side_effect = [(bytes(1600), False)] * 4 + [Finished()]
         chunks = Mock()
-        chunks.feed.return_value = bytes(1600)
-        on_wake = Mock(side_effect=Finished)
+        chunks.feed.side_effect = [b"no profile", b"unrelated", b"asr failure", b"confirmed"]
+        on_wake = Mock(side_effect=lambda: self.assertEqual(stream.read.call_count, 4))
         session = threading.Event()
         with (patch("sounddevice.RawInputStream", return_value=stream),
               patch("core.voice_profile.input_device", return_value=(0, {"default_samplerate": 16000, "name": "prueba"})),
               patch("core.moonshine_asr.load_transcriber"),
               patch("core.moonshine_asr.SpeechChunks", return_value=chunks),
-              patch("core.moonshine_asr.transcribe", return_value="Hola"),
-              patch.object(wake_word, "read_settings", return_value={"trace": False})):
+              patch("core.voice_profile.matches_profile", side_effect=[False, True, True, True]),
+              patch("core.moonshine_asr.transcribe", side_effect=["Hola", RuntimeError("ASR"), "oísdro."]) as asr,
+              patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": False})):
             with self.assertRaises(Finished):
                 wake_word.listen_for_wake_word(on_wake, Mock(), Mock(), session)
         self.assertTrue(session.is_set())
         on_wake.assert_called_once()
+        self.assertEqual([call.args[1] for call in asr.call_args_list], [b"unrelated", b"asr failure", b"confirmed"])
 
     def test_spoken_commands_reject_conversation_and_accept_known_variants(self):
         from core.voice_intent import local_answer
@@ -147,6 +175,7 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual(spoken_command("Abre blog de notas."), "abre bloc de notas")
         self.assertEqual(spoken_command("Sierra."), "cerrar")
         self.assertEqual(spoken_command("Cerrar, cerrar."), "cerrar")
+        self.assertEqual(spoken_command("Llamada disco."), "abre discord y conectate a la llamada")
         self.assertEqual(spoken_command("Llamada de Discovery."), "abre discord y conectate a la llamada")
         self.assertIsNone(spoken_command("Abre Discovery."))
         self.assertIsNone(spoken_command("La sierra está apagada."))

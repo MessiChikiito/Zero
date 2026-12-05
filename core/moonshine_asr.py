@@ -37,9 +37,11 @@ def transcribe(transcriber, pcm: bytes, rate: int) -> str:
 class SpeechChunks:
     """Cierra una frase tras aproximadamente 350 ms de silencio."""
 
-    def __init__(self, rate: int, block: int):
+    def __init__(self, rate: int, block: int, *, minimum_onset: float = 75.0):
         self.seconds_per_block = block / rate
+        self.minimum_onset = minimum_onset
         self.leading = deque(maxlen=math.ceil(0.18 / self.seconds_per_block))
+        self.levels = deque(maxlen=math.ceil(1.5 / self.seconds_per_block))
         self.noise = 20.0
         self.reset()
 
@@ -48,16 +50,29 @@ class SpeechChunks:
         self.parts = []
         self.voiced = 0
         self.quiet = 0
+        self.onset = 0
 
     def feed(self, prepared: bytes, rms: float) -> bytes | None:
+        self.levels.append(rms)
+        # Sigue el nivel de fondo incluso si el ruido sostenido abrió un fragmento.
+        if len(self.levels) == self.levels.maxlen:
+            ordered = sorted(self.levels)
+            self.noise = 0.85 * self.noise + 0.15 * ordered[len(ordered) // 5]
         speaking = rms >= max(48.0, self.noise * 2.2)
         if not self.parts:
-            if not speaking:
+            onset_level = max(self.minimum_onset, self.noise * 2.2, self.noise + 0.55 * self.minimum_onset)
+            if rms < onset_level:
+                self.onset = 0
                 self.noise = 0.95 * self.noise + 0.05 * rms
+                self.leading.append(prepared)
+                return None
+            self.onset += 1
+            if self.onset * self.seconds_per_block < 0.10:
                 self.leading.append(prepared)
                 return None
             self.parts.extend(self.leading)
             self.leading.clear()
+            self.voiced = self.onset - 1
         self.parts.append(prepared)
         if speaking:
             self.voiced += 1

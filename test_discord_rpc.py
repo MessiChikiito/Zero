@@ -101,7 +101,7 @@ class DiscordRPCTests(unittest.IsolatedAsyncioTestCase):
         status, requests = await self._run_rpc()
         self.assertEqual(status, "verified")
         self.assertEqual(requests[-2:], [
-            ("SELECT_VOICE_CHANNEL", {"channel_id": TALK, "timeout": 7000, "navigate": False, "force": False}),
+            ("SELECT_VOICE_CHANNEL", {"channel_id": TALK, "navigate": False}),
             ("GET_SELECTED_VOICE_CHANNEL", {}),
         ])
 

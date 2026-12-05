@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 
+from core.hud_settings import HudSettings
 from core.voice_animation import DEFAULT_STYLE, STYLES
 
 PATH = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero" / "settings-v1.json"
-_DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE}
+_DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE, "voice_hud": asdict(HudSettings())}
 
 
 @lru_cache(maxsize=4)
@@ -29,6 +31,8 @@ def _load(path: Path, mtime: int, size: int):
     visual = data.get("voice_style")
     if isinstance(visual, str) and visual in STYLES:
         settings["voice_style"] = visual
+    if isinstance(data.get("voice_hud"), dict):
+        settings["voice_hud"] = asdict(HudSettings.from_mapping(data["voice_hud"]))
     return settings
 
 
@@ -46,6 +50,8 @@ def save_settings(data) -> None:
     current.update({key: value for key, value in data.items() if key in _DEFAULTS})
     if "voice_style" in current and current["voice_style"] not in STYLES:
         raise ValueError("El estilo de voz no existe.")
+    if "voice_hud" in current:
+        current["voice_hud"] = asdict(HudSettings.from_mapping(current["voice_hud"]))
     PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=PATH.parent, mode="w", encoding="utf-8", delete=False,
@@ -67,3 +73,11 @@ def activity_log_enabled() -> bool:
 
 def voice_style() -> str:
     return read_settings().get("voice_style", DEFAULT_STYLE)
+
+
+def voice_hud_settings() -> HudSettings:
+    return HudSettings.from_mapping(read_settings().get("voice_hud"))
+
+
+def save_voice_hud(settings: HudSettings) -> None:
+    save_settings({"voice_hud": asdict(settings)})
