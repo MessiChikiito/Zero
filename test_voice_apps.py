@@ -1,4 +1,7 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import tools.apps as apps
@@ -94,6 +97,70 @@ class MenuShortcutTests(unittest.TestCase):
             other = Path(folder) / "Otro.url"
             other.write_text("[InternetShortcut]\nURL=https://example.com\n", encoding="utf-8")
             self.assertEqual(apps._menu_via(str(other)), "menu inicio")
+
+
+@unittest.skipUnless(os.name == "nt", "Registro de Windows")
+class EpicLaunchTests(unittest.TestCase):
+    def test_per_user_registration_launches_the_game_when_manifests_are_missing(self):
+        import winreg
+
+        with tempfile.TemporaryDirectory() as folder:
+            install = Path(folder) / "Fortnite"
+            install.mkdir()
+            executable = install / "FortniteBootstrapper.exe"
+            executable.touch()
+            values = {
+                "DisplayName": "Fortnite",
+                "InstallLocation": str(install),
+                "DisplayIcon": f'"{executable}",0',
+                "UninstallString": (
+                    '"EpicGamesLauncher.exe" '
+                    '"com.epicgames.launcher://apps/fn:catalog:Fortnite?action=uninstall"'
+                ),
+            }
+            with (
+                mock.patch.dict(os.environ, {"ProgramData": folder}),
+                mock.patch.object(winreg, "OpenKey"),
+                mock.patch.object(winreg, "QueryValueEx", side_effect=lambda _, name: (values[name], 1)),
+                mock.patch("win32com.shell.shell.SHGetFolderPath", return_value=folder),
+            ):
+                self.assertEqual(
+                    apps._installed_epic_game("fortnite"),
+                    "com.epicgames.launcher://apps/fn:catalog:Fortnite?action=launch&silent=true",
+                )
+                executable.unlink()
+                self.assertIsNone(apps._installed_epic_game("fortnite"))
+
+    def test_fortnite_uses_exact_epic_desktop_shortcut_when_metadata_is_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            games = Path(folder) / "Juegos"
+            games.mkdir()
+            shortcut = games / "Fortnite.url"
+            url = "com.epicgames.launcher://apps/fn%3Acatalog%3AFortnite?action=launch&silent=true"
+            shortcut.write_text(f"[InternetShortcut]\nURL={url}\n", encoding="utf-8-sig")
+            with (
+                mock.patch.dict(os.environ, {"ProgramData": folder}),
+                mock.patch.object(apps, "_registered_epic_game", return_value=None),
+                mock.patch("win32com.shell.shell.SHGetFolderPath", return_value=folder),
+            ):
+                self.assertEqual(apps._installed_epic_game("fortnite"), url)
+                shortcut.write_text(f"[InternetShortcut]\nURL={url.replace('action=launch', 'action=uninstall')}\n")
+                self.assertIsNone(apps._installed_epic_game("fortnite"))
+
+    def test_fortnite_already_running_skips_launch(self):
+        result = mock.Mock(stdout='"FortniteClient-Win64-Shipping.exe","123"')
+        with mock.patch.object(apps.subprocess, "run", return_value=result), mock.patch.object(apps, "_launch") as launch:
+            self.assertEqual(apps.open_application("Fortnite")["status"], "already_running")
+        launch.assert_not_called()
+
+    def test_fortnite_verification_requires_its_client_window(self):
+        windows = [
+            {"title": "Fortnite - Opera", "process": "opera"},
+            {"title": "Fortnite", "process": apps.FORTNITE_CLIENT},
+        ]
+        with mock.patch("tools.windows_control.window_entries", return_value=windows):
+            self.assertEqual(apps._verify_launch(("fortnite",), "Epic Games", set(), 1),
+                             {"window_title": "Fortnite"})
 
 
 class VoiceCommandIntegrationTests(unittest.TestCase):

@@ -801,6 +801,8 @@ Por ejemplo, «Abre la calculadora», «Abre el bloc de notas», «Abre pintura�
 favoritos de Opera y carpetas conocidas. «Abre YouTube en Opera» elige el navegador.
 
 Moonshine Tiny Streaming reconoce el audio en español, localmente y en CPU.
+Los títulos de canciones se confirman además con los modelos Base y Small, que
+entienden mejor los nombres propios en inglés.
 La activación requiere que coincida el perfil acústico y que la transcripción lea una variante completa
 como «oye cero» u «hoy es cero». Las órdenes deben coincidir con una acción
 o un destino conocido. Si un nombre falla, prueba un alias como «crome».

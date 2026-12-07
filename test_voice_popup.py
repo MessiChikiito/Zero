@@ -1,8 +1,10 @@
+import queue
 import tkinter as tk
 import unittest
+from threading import Event
 from unittest.mock import Mock, patch
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from core.hud_settings import HudSettings, panel_height, panel_position
 from core.voice_hud import VisorProjection, wake_allowed_on_monitor
@@ -92,6 +94,180 @@ class VoicePopupTests(unittest.TestCase):
             self.skipTest(str(exc))
         self.addCleanup(self.root.destroy)
         self.root.withdraw()
+
+    def test_ai_answer_streams_in_place_among_other_chat_messages(self):
+        chat = ZeroChat.__new__(ZeroChat)
+        chat.transcript = tk.Text(self.root)
+        chat.welcome = Mock()
+        chat.welcome.winfo_manager.return_value = ""
+        chat._append("Pregunta", "user")
+        chat._show_ai_text("Van ", False)
+        self.assertIn("ZERO\nVan ", chat.transcript.get("1.0", "end-1c"))
+        chat._append("Otro comando", "system")
+        chat._show_ai_text("dos", False)
+        self.assertTrue(chat._finish_ai_text("Van **dos**"))
+        history = chat.transcript.get("1.0", "end-1c")
+        self.assertIn("ZERO\nVan dos\nOtro comando", history)
+        self.assertEqual(history.count("ZERO"), 1)
+
+        chat._append("Segunda pregunta", "user")
+        chat._show_ai_text("Respuesta cancelada", False)
+        chat._append("Resultado independiente", "system")
+        self.assertTrue(chat._finish_ai_text())
+        history = chat.transcript.get("1.0", "end-1c")
+        self.assertNotIn("Respuesta cancelada", history)
+        self.assertIn("Otro comando", history)
+        self.assertIn("Resultado independiente", history)
+
+    def test_window_description_keeps_animated_hud_until_completion_or_explicit_close(self):
+        from core.voice_intent import AI_EXPLAIN_WINDOW, CLOSE_POPUP
+        from core.wake_word import IDLE_CLOSE, IDLE_NOTICE
+
+        with patch.dict("os.environ", {"ZERO_ANIM": "1"}):
+            popup = VoicePopup(self.root)
+        chat = ZeroChat.__new__(ZeroChat)
+        chat.root, chat.voice_popup, chat.events = self.root, popup, queue.Queue()
+        chat.voice_session = Event()
+        chat.voice_session.set()
+        chat.voice_level = 0
+        chat.busy = chat._ai_busy = chat._ai_hud_pending = False
+        chat.pending_voice_command = None
+        chat.accept_voice_command = True
+        chat._ai_generation = 0
+        chat._ai_exchanges = []
+        chat._append = Mock()
+        chat._finish_ai_text = Mock(return_value=False)
+        with (patch("zero_chat.threading.Thread"), patch("zero_chat.log"), patch("zero_chat.sound")):
+            chat._on_voice_command(AI_EXPLAIN_WINDOW)
+            self.assertTrue(chat._voice_listener_busy())
+            self.assertEqual(popup._view._caption_text[0], "Pensando…")
+            self.assertEqual(popup._mode, "working")
+            self.assertIsNone(popup._dismiss_job)
+            for command in (IDLE_NOTICE, IDLE_CLOSE, AI_EXPLAIN_WINDOW):
+                chat._on_voice_command(command)
+            self.assertEqual(popup._view._caption_text[0], "Pensando…")
+
+            chat.events.put(("ai_response", 0, True, True, "Modo IA", "No respondió.", True, "prompt"))
+            chat._drain()
+            self.assertFalse(chat._voice_listener_busy())
+            self.assertEqual(popup._view._caption_text[1], "No respondió.")
+            self.assertEqual(popup._mode, "error")
+            self.assertIsNotNone(popup._dismiss_job)
+
+            chat._on_voice_wake()
+            chat._on_voice_command(AI_EXPLAIN_WINDOW)
+            cancel = chat._ai_cancel
+            chat._on_voice_command(CLOSE_POPUP)
+            self.assertTrue(cancel.is_set())
+            self.assertFalse(chat._ai_hud_pending)
+            chat.events.put(("ai_response", 0, True, True, "Ollama", "Respuesta tardía", False, "prompt"))
+            chat._drain()
+            self.assertFalse(chat._ai_busy)
+            self.assertNotEqual(popup._view._caption_text[1], "Respuesta tardía")
+
+    def test_media_card_is_below_the_hud_and_preserves_its_size(self):
+        with patch.dict("os.environ", {"ZERO_ANIM": "0"}):
+            popup = VoicePopup(self.root)
+        with patch("zero_chat.monitor_bounds", return_value=(0, 0, 1000, 700)):
+            popup.show(HudSettings(y_pct=100, padding_y=0, show_figure=False, show_edges=False))
+        self.root.update_idletasks()
+        layout_size = (popup.window.winfo_width(), popup.window.winfo_height())
+        self.assertIsNone(popup._view.art)
+        cover = Image.new("RGBA", (80, 80), "blue")
+        popup.show_media("Pista", "Artista · En pausa", cover)
+        self.root.update_idletasks()
+        media = popup._media_card
+        self.assertEqual(popup.canvas.itemcget(media.item, "state"), "normal")
+        self.assertIsNone(popup._view.art)
+        self.assertEqual(popup._view._caption_text, ("Multimedia", ""))
+        left, seam, width = popup._view.media_join
+        self.assertEqual(popup.canvas.coords(media.item), [left, seam])
+        self.assertEqual(media.size[0], width)
+        self.assertLessEqual(popup.window.winfo_rooty() + popup.window.winfo_height(), 700)
+        self.assertEqual((popup.window.winfo_width(), popup.window.winfo_height()),
+                         (layout_size[0], seam + media.size[1]))
+        self.assertEqual(media.visible, media.size[1])
+        self.assertEqual(popup.canvas.find_below(popup._view.frame), (media.item,))
+        anchor = popup.window.winfo_rooty()
+        popup._media_reveal = 0.5
+        popup._paint_position(0, 1)
+        self.root.update_idletasks()
+        self.assertEqual(popup.window.winfo_rooty(), anchor)
+        self.assertEqual(popup.canvas.coords(media.item), [left, seam])
+        self.assertEqual(media.photo.height(), round(media.size[1] / 2))
+        popup.hide()
+        self.root.update_idletasks()
+        self.assertEqual(popup.canvas.itemcget(media.item, "state"), "hidden")
+        self.assertEqual(popup._window_size, layout_size)
+        popup.show(HudSettings(show_figure=False, show_edges=False))
+        self.root.update_idletasks()
+        self.assertEqual((popup.window.winfo_width(), popup.window.winfo_height()), popup._window_size)
+        popup.show_media("Multimedia", "Sin sesión", None)
+        self.assertEqual(popup.canvas.itemcget(media.item, "state"), "normal")
+        popup.update("Escuchando", "", mode="listen")
+        self.assertEqual(popup.canvas.itemcget(media.item, "state"), "hidden")
+        self.assertIsNone(popup._view.art)
+
+    def test_media_displays_for_at_least_eight_seconds_after_reveal(self):
+        popup = VoicePopup(self.root)
+        popup.show(HudSettings(result_ms=1500, show_edges=False))
+        with patch.object(popup, "_animate_media_card") as animate, patch.object(popup, "dismiss_after") as dismiss:
+            popup.show_media("Pista", "", None)
+            self.assertEqual(animate.call_args.args, (1.0, 580))
+            self.assertEqual(dismiss.call_count, 1)
+            animate.call_args.kwargs["on_done"]()
+            self.assertGreaterEqual(dismiss.call_args.args[0], 8000)
+
+    def test_media_bars_fall_silent_and_release_monitor_when_hidden(self):
+        with patch.dict("os.environ", {"ZERO_ANIM": "0"}):
+            popup = VoicePopup(self.root)
+        popup.show(HudSettings(show_edges=False))
+        with patch("core.windows_media.PlaybackPeak") as meter:
+            meter.return_value.sample.side_effect = [0.18, 0]
+            popup.show_media("Pista", "", None, source="Music.Test")
+        bar = popup._view.playback_bars[-1]
+        self.assertEqual(popup.canvas.itemcget(bar, "state"), "normal")
+        self.assertIs(popup._media_card.canvas, popup.canvas)
+        self.assertNotIn(bar, popup.canvas.find_below(popup._view.frame))
+
+        def last_bar_height():
+            y_positions = popup.canvas.coords(bar)[1::2]
+            return max(y_positions) - min(y_positions)
+
+        idle = last_bar_height()
+        popup.window.after_cancel(popup._playback_job)
+        popup._sample_playback_meter()
+        self.assertGreater(last_bar_height(), idle)
+        popup.window.after_cancel(popup._playback_job)
+        popup._sample_playback_meter()
+        self.assertEqual(last_bar_height(), idle)
+        popup.hide()
+        meter.return_value.close.assert_called_once()
+        self.assertIsNone(popup._playback_job)
+        self.assertEqual(popup.canvas.itemcget(bar, "state"), "hidden")
+
+    def test_calibration_targets_each_new_wake_profile_separately(self):
+        import numpy as np
+
+        from core.voice_profile import SHAPE
+        from zero_chat import VoiceCalibration
+
+        with (
+            patch("core.voice_acoustic.load_profiles", return_value={}),
+            patch("core.voice_profile.load_profile", return_value=np.empty((0, *SHAPE), dtype=np.int8)),
+        ):
+            calibration = VoiceCalibration(self.root)
+        calibration.window.withdraw()
+        with patch.object(calibration, "_run_diagnostic") as run:
+            for key, label in (("wake_low", "Voz baja"), ("wake_high", "Voz alta")):
+                with self.subTest(profile=label):
+                    calibration._show_profile(key)
+                    self.assertEqual(calibration.title.cget("text"), label)
+                    self.assertIn("faltan 6", calibration.detail.cget("text"))
+                    self.assertEqual(calibration.test_button.cget("state"), "disabled")
+                    calibration._record_selected()
+                    run.assert_called_with("wake_record", f"Di «Oye Zero» una vez en {label.lower()}.")
+        calibration.window.destroy()
 
     def test_question_stays_visible_and_close_stops_listening(self):
         from unittest.mock import Mock
@@ -227,6 +403,7 @@ class VoicePopupTests(unittest.TestCase):
         chat.voice_popup = popup
         chat.accept_voice_command = True
         chat.busy = False
+        chat._ai_hud_pending = False
         chat.pending_voice_command = None
 
         for figure in (True, False):
@@ -242,6 +419,13 @@ class VoicePopupTests(unittest.TestCase):
                 self.assertEqual(overlay.bounds, popup._monitor)
                 self.assertEqual(popup._mode, "explosion")
                 self.assertIsNotNone(popup._pulse_job)
+                self.assertTrue(chat._voice_listener_busy())
+
+                from core.wake_word import IDLE_NOTICE
+
+                clock.return_value = 15
+                chat._on_voice_command(IDLE_NOTICE)
+                self.assertIs(popup._explosion, overlay)
 
                 clock.return_value = 10 + IGNITION + 0.07
                 popup._cancel_jobs()
@@ -257,6 +441,7 @@ class VoicePopupTests(unittest.TestCase):
                 self.assertEqual(popup._mode, "listen")
                 self.assertEqual(popup._view._caption_text[0], "Escuchando")
                 self.assertIsNone(popup._explosion)
+                self.assertFalse(chat._voice_listener_busy())
                 popup.suspend()
 
     def test_show_reverses_an_outgoing_transition(self):

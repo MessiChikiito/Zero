@@ -1,0 +1,15 @@
+{
+    "manifest_version": 3,
+    "name": "Zero · YouTube Music",
+    "version": "1.2.1",
+    "description": "Reproduce las canciones pedidas a Zero en una pestaña de tu ventana de Opera.",
+    "minimum_chrome_version": "116",
+    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtEiLOVgFzJ+NUUbxNqgIENwh/LUfPvcKsGkhshu8EMI6iK6RdlEIq1ghjI14rwLEdj0pITtoy+5PmkOk+qJ+6qPc5mTQnOPRSXrlC2cT57CnmhbOWEo0xnruX5LSUBPqVvzsjsTNs3eaqW94+Kv7N3irgB1KrCbaxxk4PoRNOtIi1L/hYBNXLf3NmRioDpby7xny0maSWdGhN+KOu4zFHETFeEHN2qahI/aH+FCaxL885xF670FdcG+5dqbY3UFZVyXC4kIcNL50wjXpojVIXkeIiCOSESDKRpH+I2CKMPxFg2kJjf5PcPiosbuzm0PstfpyJj5EcGksTo4cNvkvoQIDAQAB",
+    "permissions": ["alarms", "storage"],
+    "host_permissions": ["https://music.youtube.com/*"],
+    "background": {"service_worker": "background.js"},
+    "content_scripts": [{
+        "matches": ["https://music.youtube.com/*"],
+        "js": ["player.js"]
+    }]
+}

@@ -16,6 +16,7 @@ from core.ui_theme import BORDER, MUTED, PANEL, SIGNAL, TEXT
 
 TRANSPARENT = "#ff00ff"
 TEXT_QUALITY = 3
+PLAYBACK_BAR_COUNT = 15
 
 
 def visible_color(color):
@@ -260,14 +261,11 @@ def _visible_lines(text, font, width, limit):
     return lines
 
 
-def paint_frame(canvas, projection, panel, signal, tags):
-    """Dibuja un solo contorno fino sobre la superficie del visor."""
-    panel, signal = visible_color(panel), visible_color(signal)
+def frame_outline(projection):
     width, height = projection.width, projection.height
     outline = (3, 13, 13, 3, width - 13, 3, width - 3, 13,
                width - 3, height - 13, width - 13, height - 3, 13, height - 3, 3, height - 13)
-    canvas.create_polygon(*projection.path(outline, closed=True), fill=panel,
-                          outline=blend(panel, signal, 0.38), width=1, tags=tags)
+    return projection.path(outline, closed=True)
 
 
 class VoicePanelView:
@@ -306,7 +304,20 @@ class VoicePanelView:
         visor = VisorProjection(height=panel_height(settings), scale=scale,
                                 tilt=settings.tilt_pct, curve=settings.curve_pct)
         tags = self.TAG
-        paint_frame(canvas, visor, self.tint(panel), self.tint(signal), tags)
+        self.frame_fill = visible_color(self.tint(panel))
+        self.frame_stroke = blend(self.frame_fill, visible_color(self.tint(signal)), 0.38)
+        self._default_outline = frame_outline(visor)
+        self.frame = canvas.create_polygon(*self._default_outline, fill=self.frame_fill,
+                                           outline=self.frame_stroke, width=1, tags=tags)
+        # Al desplegar multimedia, los laterales del visor llegan rectos hasta la unión.
+        width, height = visor.width, visor.height
+        shoulders = visor.path((3, height - 18, 3, 13, 13, 3, width - 13, 3,
+                                width - 3, 13, width - 3, height - 18))
+        left, right = round(shoulders[0]), round(shoulders[-2])
+        seam = max(1, round(height * scale) - 1)
+        self.media_join = left, seam, right - left + 1
+        self._media_outline = (left, seam, *shoulders, right, seam)
+        self._media_attached = False
         self.edge = canvas.create_polygon(*visor.path((29, 25, 32, 25, 32, 41, 29, 41), closed=True),
                                           fill=self.tint(signal), tags=tags)
         self._header = ProjectedImage(canvas, visor, (40, 21, 112, 24), tags, quality=TEXT_QUALITY)
@@ -333,6 +344,35 @@ class VoicePanelView:
             canvas.itemconfigure(self.glyph.item, state="hidden")
         self.caption = ProjectedImage(canvas, visor, (text_x, 55, 443 - text_x, visor.height - 79), tags,
                                       quality=TEXT_QUALITY)
+        self._playback_geometry = visor, text_x + 2, 146 + (visor.height - PANEL_HEIGHT) // 2
+        self._playback_panel = panel
+        self.playback_bars = [
+            canvas.create_polygon(0, 0, 0, 0, 0, 0, state="hidden", tags=tags)
+            for _ in range(PLAYBACK_BAR_COUNT)
+        ]
+
+    def set_media_attached(self, attached):
+        if attached != self._media_attached:
+            outline = self._media_outline if attached else self._default_outline
+            self.canvas.coords(self.frame, *outline)
+            self._media_attached = attached
+
+    def set_playback_peaks(self, peaks, accent=None):
+        if peaks is None:
+            for bar in self.playback_bars:
+                self.canvas.itemconfigure(bar, state="hidden")
+            return
+        visor, x, baseline = self._playback_geometry
+        offset_x, offset_y = self._origin
+        idle = self.tint(blend(self._playback_panel, accent, 0.35))
+        active = self.tint(accent)
+        for bar, peak in zip(self.playback_bars, peaks):
+            top = baseline - max(2, 22 * peak ** 0.43)
+            points = visor.path((x, top, x + 6, top, x + 6, baseline, x, baseline), closed=True)
+            self.canvas.coords(bar, *(value + (offset_y if index % 2 else offset_x)
+                                      for index, value in enumerate(points)))
+            self.canvas.itemconfigure(bar, state="normal", fill=active if peak else idle)
+            x += 11
 
     def tint(self, color):
         return blend(self.backdrop, color, self.opacity) if self.backdrop else color

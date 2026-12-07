@@ -15,6 +15,12 @@ from tools import autonomy
 
 _MICROPHONE_LOCK = Lock()
 _CAMERA_LOCK = Lock()
+_OUTPUT_LOCK = Lock()
+_AUDIO_OUTPUTS = {
+    "monitor": "ZERO_AUDIO_OUTPUT_MONITOR",
+    "audifonos": "ZERO_AUDIO_OUTPUT_HEADPHONES",
+    "pc": "ZERO_AUDIO_OUTPUT_PC",
+}
 _DN_NEED_RESTART = 0x00000100
 _CAMERA_RESTART = "Windows tiene un reinicio pendiente para la webcam externa.", "reboot_required"
 _CAMERA_CONTROL = Path(__file__).with_name("webcam_port.ps1")
@@ -194,6 +200,52 @@ def change_windows_device(device, enabled):
         with _MICROPHONE_LOCK:
             return _microphone(enabled)
     raise ValueError("Dispositivo no compatible")
+
+
+def _audio_output(devices, name):
+    matches = [device for device in devices if device.FriendlyName.casefold() == name.casefold()]
+    return matches[0] if len(matches) == 1 else None
+
+
+def change_audio_output(target):
+    import pythoncom
+    from comtypes import COMError
+    from pycaw.pycaw import AudioUtilities, DEVICE_STATE, EDataFlow, ERole
+
+    setting = _AUDIO_OUTPUTS[target]
+    name = os.getenv(setting, "").strip()
+    with _OUTPUT_LOCK:
+        if autonomy.stopped():
+            return "Zero canceló el cambio de la salida de audio.", "stopped"
+        if not name:
+            return f"Configura {setting} con el nombre de la salida de audio en Windows.", "unverified"
+        pythoncom.CoInitialize()
+        try:
+            flow = EDataFlow.eRender.value
+            devices = AudioUtilities.GetAllDevices(flow, DEVICE_STATE.ACTIVE.value)
+            device = _audio_output(devices, name)
+            if device is None:
+                return f"No encontré una única salida activa llamada {name}.", "unverified"
+            roles = (ERole.eConsole, ERole.eMultimedia)
+            enumerator = AudioUtilities.GetDeviceEnumerator()
+            previous = {role: enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() for role in roles}
+            changed = [role for role in roles if previous[role] != device.id]
+            try:
+                if changed:
+                    AudioUtilities.SetDefaultDevice(device.id, roles=changed)
+                if all(enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() == device.id for role in roles):
+                    return f"Salida de audio: {device.FriendlyName}.", "verified"
+            except (OSError, COMError):
+                pass
+            for role in changed:
+                try:
+                    if enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() != previous[role]:
+                        AudioUtilities.SetDefaultDevice(previous[role], roles=[role])
+                except (OSError, COMError):
+                    pass
+            return f"Windows no confirmó el cambio a {name}.", "unverified"
+        finally:
+            pythoncom.CoUninitialize()
 
 
 def shutdown_windows():

@@ -1,6 +1,7 @@
-"""Controles del Reproductor lateral de Opera y del perfil de Netflix."""
+"""Apertura de YouTube Music y del perfil de Netflix en Opera."""
 
 import os
+import re
 import subprocess
 import threading
 import time
@@ -11,10 +12,14 @@ from core.voice_intent import OPEN_NETFLIX_MESSI, PLAY_OPERA_MUSIC, normalize
 
 _LOCK = threading.Lock()
 _NETFLIX_URL = "https://www.netflix.com/browse"
+_MUSIC_URL = "https://music.youtube.com/"
 _MUSIC_HOST = "music.youtube.com"
 _NETFLIX_HOSTS = {"netflix.com", "www.netflix.com"}
 _PLAYER_PANES = {"ventana de superposicion de vista de contenido de barra lateral del navegador",
                  "browser sidebar content view overlay window"}
+_PLAYING = {"pausa", "pausar", "pause"}
+_PAUSED = {"reproducir", "play"}
+_PLAYER_BARS = {"barra del reproductor", "barra de reproductor", "player bar"}
 
 
 def _name(control):
@@ -100,19 +105,25 @@ def _player_panel(window):
     return next((pane for pane in _controls(window, "Pane") if _name(pane) in _PLAYER_PANES), None)
 
 
-def _sidebar_button(window):
-    sidebar = next((group for group in _controls(window, "Group")
-                    if _name(group) in {"barra lateral del navegador", "browser sidebar"}), None)
-    if sidebar is None:
-        return None
-    return next((button for button in _controls(sidebar, "Button") if _name(button) in {"reproductor", "player"}), None)
-
-
-def _music_document(window):
+def _music_tab_document(window):
     panel = _player_panel(window)
-    if panel is None:
-        return None
-    return next((doc for doc in _controls(panel, "Document") if _url(doc).hostname == _MUSIC_HOST), None)
+    sidebar_ids = {
+        tuple(doc.element_info.element.GetRuntimeId()) for doc in _controls(panel, "Document")
+    } if panel is not None else set()
+    return next((doc for doc in _controls(window, "Document")
+                 if _url(doc).hostname == _MUSIC_HOST
+                 and tuple(doc.element_info.element.GetRuntimeId()) not in sidebar_ids), None)
+
+
+def _tab_id(tab):
+    return tuple(tab.element_info.element.GetRuntimeId())
+
+
+def _selected_music_tab(window):
+    for tab in _controls(window, "TabItem"):
+        if (_name(tab).endswith("youtube music") and tab.iface_selection_item.CurrentIsSelected):
+            return _tab_id(tab)
+    return None
 
 
 def _first_track(document):
@@ -127,50 +138,50 @@ def _first_track(document):
     return None
 
 
-def _play_music(window):
-    if _player_panel(window) is None:
-        player = _sidebar_button(window)
-        if player is None:
-            return "No encontré el Reproductor en la barra lateral de Opera.", "error"
-        _click(player, window)
-    document = _wait(lambda: _music_document(window))
-    if document is None:
-        return "El Reproductor no mostró YouTube Music.", "error"
-
-    if _url(document).path not in {"", "/"}:
-        home = next((link for link in _controls(document, "Hyperlink")
-                     if _name(link) in {"inicio", "home"} and _url(link).path == "/"
-                     and _url(link).hostname == _MUSIC_HOST), None)
-        if home is None:
-            return "No encontré Inicio en YouTube Music.", "error"
-        _click(home, window)
+def _play_music(window, tab_id):
+    def music_page():
+        if _selected_music_tab(window) == tab_id:
+            return _music_tab_document(window)
+        return None
 
     def home_track():
-        page = _music_document(window)
+        page = music_page()
         if page is not None and _url(page).path in {"", "/"}:
             return _first_track(page)
         return None
 
     track = _wait(home_track)
     if track is None:
-        return "Inicio de YouTube Music no mostró una canción reproducible.", "error"
-    title = track.window_text().split(maxsplit=1)[1]
+        return "Solicité una pestaña de YouTube Music, pero Inicio no mostró una canción reproducible.", "error"
     if _name(track).startswith(("reproducir ", "play ")):
         _click(track, window)
 
     def is_playing():
-        page = _music_document(window)
-        if page is not None:
-            for bar in _controls(page, "ToolBar"):
-                if any(_name(item) == normalize(title) for item in bar.children(control_type="Text")):
-                    return any(control.element_info.automation_id == "play-pause-button"
-                               and _name(control) in {"pausa", "pausar", "pause"}
-                               for control in bar.descendants())
-        return False
+        session = _player_session(music_page())
+        return session[0] if session is not None and session[1] else None
 
-    if _wait(is_playing):
+    title = _wait(is_playing)
+    if title:
         return f"Reproduciendo {title}.", "verified"
     return "Pulsé la primera canción, pero YouTube Music no confirmó la reproducción.", "error"
+
+
+def _player_session(page):
+    if page is None:
+        return None
+    for bar in _controls(page, "ToolBar"):
+        controls = _controls(bar, "Button")
+        toggle = next((button for button in controls if button.element_info.automation_id == "play-pause-button"), None)
+        if toggle is None and _name(bar) in _PLAYER_BARS:
+            toggle = next((button for button in controls if _name(button) in _PLAYING | _PAUSED), None)
+        if toggle is None:
+            continue
+        texts = (item.window_text().strip() for item in bar.children(control_type="Text"))
+        title = next((text for text in texts if text and not re.fullmatch(r"[\d:]+\s*/\s*[\d:]+", text)), "")
+        state = _name(toggle)
+        if title and state in _PLAYING | _PAUSED:
+            return title, state in _PLAYING
+    return None
 
 
 def _netflix_document(window):
@@ -252,18 +263,36 @@ def run_opera_command(command):
         try:
             desktop = Desktop(backend="uia")
             window = _opera_window(desktop)
+            if command == PLAY_OPERA_MUSIC:
+                executable = opera_executable()
+                if executable is None:
+                    return "No encontré Opera instalado.", "error"
+                old_tabs = {_tab_id(tab) for tab in _controls(window, "TabItem")} if window is not None else set()
+                subprocess.Popen([str(executable), _MUSIC_URL], cwd=executable.parent)
+
+                def new_music_tab():
+                    current = _opera_window(desktop)
+                    if current is not None:
+                        tab_id = _selected_music_tab(current)
+                        if tab_id is not None and tab_id not in old_tabs:
+                            return current, tab_id
+                    return None
+
+                new_tab = _wait(new_music_tab)
+                if new_tab is None:
+                    return "Opera no confirmó la apertura de una pestaña nueva de YouTube Music.", "error"
+                window, tab_id = new_tab
+                focus_window_handle(window.handle)
+                return _play_music(window, tab_id)
             if window is None:
                 executable = opera_executable()
                 if executable is None:
                     return "No encontré Opera instalado.", "error"
-                args = [str(executable)]
-                if command == OPEN_NETFLIX_MESSI:
-                    args.append(_NETFLIX_URL)
-                subprocess.Popen(args, cwd=executable.parent)
+                subprocess.Popen([str(executable), _NETFLIX_URL], cwd=executable.parent)
                 window = _wait(lambda: _opera_window(desktop))
             if window is None:
                 return "Opera no abrió una ventana disponible.", "error"
             focus_window_handle(window.handle)
-            return _play_music(window) if command == PLAY_OPERA_MUSIC else _open_messi(window)
+            return _open_messi(window)
         finally:
             pythoncom.CoUninitialize()

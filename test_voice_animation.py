@@ -92,4 +92,6 @@ class VoiceAnimationTests(unittest.TestCase):
         outer_light = collapsed[outside_core, :3].mean()
         self.assertGreater(galaxy[outside_core, :3].mean(), outer_light + 2)
         self.assertGreater(debris[outside_core, :3].mean(), outer_light + 2)
+        for stage in (galaxy, debris):
+            self.assertGreater(stage[:, :, 2].mean(), stage[:, :, 0].mean())
         self.assertTrue((debris[:, :, :3] <= debris[:, :, 3:]).all())

@@ -175,19 +175,120 @@ DISCORD_CALL_CONTROLS = {"silencia micro": "mute", "descilencia micro": "unmute"
 DISCORD_LEGACY_MIC = {"silencia mi micro": "silencia micro", "activa mi micro": "descilencia micro"}
 WINDOWS_DEVICE_COMMANDS = {"activa cam": ("camera", True), "desactiva cam": ("camera", False),
                            "activa micro": ("microphone", True), "desactiva micro": ("microphone", False)}
+NOW_PLAYING = "que esta sonando"
+AI_MODE_ON = "modo ia"
+AI_MODE_OFF = "sal del modo ia"
+AI_EXPLAIN_WINDOW = "explicame esta ventana"
+AI_QUESTION_PREFIX = "pregunta al modo ia "
+_AI_COMMANDS = {
+    AI_MODE_ON: AI_MODE_ON, "modo i a": AI_MODE_ON, "modo i.a": AI_MODE_ON,
+    "activa modo ia": AI_MODE_ON, "activa el modo ia": AI_MODE_ON,
+    AI_MODE_OFF: AI_MODE_OFF, "salir del modo ia": AI_MODE_OFF, "desactiva el modo ia": AI_MODE_OFF,
+    "cierra el modo ia": AI_MODE_OFF, AI_EXPLAIN_WINDOW: AI_EXPLAIN_WINDOW,
+    "explica esta ventana": AI_EXPLAIN_WINDOW, "que hay en esta ventana": AI_EXPLAIN_WINDOW,
+}
+
+
+def ai_command(text: str) -> str | None:
+    return _AI_COMMANDS.get(normalize(text).strip(" ."))
+
+
+AUDIO_OUTPUT_COMMANDS = {f"audio a {target}": target for target in ("monitor", "audifonos", "pc")}
+_AUDIO_OUTPUT_REQUEST = re.compile(
+    r"(?:(?:cambia|pasa)\s+|(?:(?:cambia|pasa|manda|pon)\s+)?"
+    r"(?:(?:el\s+)?(?:audio|sonido)|(?:la\s+)?salida(?: de audio)?)\s+)"
+    r"(?:a|en|por|al)\s+(?:(?:el|la|los)\s+)?(monitor|audifonos|auriculares|pc)"
+)
+
+
+def windows_media_command(text: str) -> str | None:
+    plain = normalize(text).strip(" .")
+    if plain in {NOW_PLAYING, "que suena", "que se esta reproduciendo", "que cancion esta sonando"}:
+        return NOW_PLAYING
+    match = _AUDIO_OUTPUT_REQUEST.fullmatch(plain)
+    if match:
+        target = "audifonos" if match[1] == "auriculares" else match[1]
+        return f"audio a {target}"
+    return None
+
 DISCORD_STOP_SHARE_PHRASES = {STOP_DISCORD_SHARE, "corta pantalla", "deja de compartir pantalla"}
 DISCORD_SHARE_PHRASES = {OPEN_DISCORD_SHARE, "comparte pantalla", "compartir pantalla", "transmite mi pantalla"}
 OPEN_ZERO_CHAT = "chat"
 OPEN_ZERO_SETTINGS = "configuracion"
+OPEN_ZERO_LOG = "log"
 PANEL_COMMANDS = {
     "chat": OPEN_ZERO_CHAT, "abre el chat": OPEN_ZERO_CHAT, "abre chat": OPEN_ZERO_CHAT,
     "configuracion": OPEN_ZERO_SETTINGS, "abre configuracion de zero": OPEN_ZERO_SETTINGS,
+    "log": OPEN_ZERO_LOG, "abre el log": OPEN_ZERO_LOG, "abre los logs": OPEN_ZERO_LOG,
+    "muestra el log": OPEN_ZERO_LOG, "abre el registro": OPEN_ZERO_LOG,
+    "abre los registros": OPEN_ZERO_LOG, "ver registros": OPEN_ZERO_LOG,
 }
 CLOSE_POPUP = "cerrar"
 CLOSE_PHRASES = {"cerrar", "cierra", "cerrar ventana", "cierra la ventana", "cierra el popup"}
 PLAY_EXPLOSION = "explota"
 PLAY_OPERA_MUSIC = "pon musica"
+PLAY_OPERA_TRACK = "reproduce cancion "
+PAUSE_OPERA_TRACK = "pausa la musica"
+RESUME_OPERA_TRACK = "reproduce la musica"
+NEXT_OPERA_TRACK = "siguiente cancion"
+PREVIOUS_OPERA_TRACK = "cancion anterior"
+SHOW_OPERA_TRACK = "abre reproductor de musica"
+OPERA_TRACK_ACTIONS = {
+    PAUSE_OPERA_TRACK: "pause",
+    RESUME_OPERA_TRACK: "resume",
+    NEXT_OPERA_TRACK: "next",
+    PREVIOUS_OPERA_TRACK: "previous",
+    SHOW_OPERA_TRACK: "show",
+}
 OPEN_NETFLIX_MESSI = "abre netflix.com"
+
+_TRACK_CONTROLS = {
+    PAUSE_OPERA_TRACK: PAUSE_OPERA_TRACK,
+    "pausa la cancion": PAUSE_OPERA_TRACK,
+    RESUME_OPERA_TRACK: RESUME_OPERA_TRACK,
+    "reproducir": RESUME_OPERA_TRACK,
+    "reanuda la musica": RESUME_OPERA_TRACK,
+    "reanuda la cancion": RESUME_OPERA_TRACK,
+    "continua la musica": RESUME_OPERA_TRACK,
+    SHOW_OPERA_TRACK: SHOW_OPERA_TRACK,
+    "abre el reproductor de musica": SHOW_OPERA_TRACK,
+    "abre youtube music": SHOW_OPERA_TRACK,
+    "muestra youtube music": SHOW_OPERA_TRACK,
+    NEXT_OPERA_TRACK: NEXT_OPERA_TRACK,
+    "pon la siguiente": NEXT_OPERA_TRACK,
+    "pon la siguiente cancion": NEXT_OPERA_TRACK,
+    "pasa a la siguiente cancion": NEXT_OPERA_TRACK,
+    "pon la cancion siguiente": NEXT_OPERA_TRACK,
+    PREVIOUS_OPERA_TRACK: PREVIOUS_OPERA_TRACK,
+    "pon la anterior": PREVIOUS_OPERA_TRACK,
+    "pon la cancion anterior": PREVIOUS_OPERA_TRACK,
+    "vuelve a la cancion anterior": PREVIOUS_OPERA_TRACK,
+}
+
+_TRACK_REQUEST = re.compile(
+    r"^(?:pon(?:me)?|reproduce)\s+(?:(?:(?:la\s+)?canci[oó]n|el tema)\s+)(.+)$",
+    re.IGNORECASE,
+)
+_TRACK_SERVICE = re.compile(r"\s+en\s+(?:youtube\s+music|yt\s+music|opera(?:\s+gx)?)$", re.IGNORECASE)
+
+
+def requested_track(text: str) -> str | None:
+    phrase = " ".join(text.split()).strip(" .,!¡¿?")
+    service = _TRACK_SERVICE.search(phrase)
+    phrase = _TRACK_SERVICE.sub("", phrase)
+    match = _TRACK_REQUEST.fullmatch(phrase)
+    if match is None and service:
+        match = re.fullmatch(r"(?:pon(?:me)?|reproduce)\s+(.+)", phrase, re.IGNORECASE)
+    if match is None:
+        return None
+    title = match[1].strip(" .,!¡¿?«»\"")
+    if 1 <= len(title) <= 160 and normalize(title) not in {"", "musica"}:
+        return title
+    return None
+
+
+def requested_track_control(text: str) -> str | None:
+    return _TRACK_CONTROLS.get(normalize(text).strip(" ."))
 
 
 QUESTION_COMMANDS = {
@@ -328,8 +429,13 @@ def _clean_target(text: str) -> str:
 def resolve_command(text: str, *, exact_only: bool = False) -> Optional[str]:
     """Convierte lo dictado en un mensaje ejecutable («abre minecraft»)."""
     plain = normalize(text).strip(" .")
+    media = ai_command(plain) or windows_media_command(plain)
+    if media:
+        return media
     if plain in {"hola", PLAY_EXPLOSION, PLAY_OPERA_MUSIC}:
         return plain
+    if plain in _TRACK_CONTROLS:
+        return _TRACK_CONTROLS[plain]
     if plain in {"pon musica en opera", "reproduce musica", "reproduce musica en opera"}:
         return PLAY_OPERA_MUSIC
     if plain in {"abre netflix", "abre netflix con messi", "abre netflix con el perfil messi", "abre netflix perfil messi",

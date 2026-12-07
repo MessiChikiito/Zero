@@ -3,62 +3,49 @@
 uniform vec2 size, offset, orbit;
 uniform mat2 diskView;
 uniform float seconds, ignition, duration, shakeDuration;
-uniform sampler3D grain;
 uniform sampler2D desktop;
 uniform bool hasDesktop;
 out vec4 pixel;
 
-float bell(float x) { return exp(-x*x); }
-float noise3(vec3 p) {
-    vec3 f = fract(p);
-    vec3 uv = floor(p) + f*f*(3.0 - 2.0*f);
-    return texture(grain, (uv + 0.5) / 64.0).r;
-}
-float clouds(vec3 p) {
-    return 0.53 * noise3(p) + 0.27 * noise3(2.04*p + 11.2)
-         + 0.14 * noise3(4.13*p + 3.9) + 0.06 * noise3(8.31*p - 19.0);
-}
-
-vec3 galaxy(vec2 p, float height) {
-    float tilt = length(diskView[1]);
-    float slope = sqrt(1.0 - tilt*tilt);
-    float h = height*length(orbit);
-    vec2 projected = inverse(diskView)*p;
-    float depthScale = (1.0 - 0.78*h/tilt) / (1.0 + 0.78*projected.y*slope);
-    vec2 plane = projected*depthScale + vec2(0.0, h*slope/tilt);
-    vec2 q = inverse(mat2(orbit.x, orbit.y, -orbit.y, orbit.x)) * plane;
-    float r = length(q);
-    if (r > 1.65) return vec3(0);
-    vec3 material = vec3(q * 5.4, 12.8 + height*6.0);
-    float billow = clouds(material);
-    float dust = clouds(material * 3.7 + 2.1 * billow);
-    float phase = atan(q.y, q.x) - 2.8 * log(1.0 + 3.7*r);
-    phase += (billow - 0.5) * 0.48;
-    float arm = sin(phase);
-    float rim = 1.0 - smoothstep(0.83, 1.42, r);
-    float gas = bell(arm / 0.47) * rim * exp(-0.78*r*r);
-    float strand = bell((arm - 0.17 + 0.23*(dust - 0.5)) / 0.105);
-    float darkLane = 1.0 - 0.85 * bell((arm + 0.17) / 0.105) * smoothstep(0.18, 0.60, billow);
-    vec3 blue = mix(vec3(0.065, 0.105, 0.32), vec3(0.36, 0.66, 1.32), smoothstep(0.28, 0.79, dust));
-    float knots = smoothstep(0.59, 0.77, billow) * smoothstep(0.43, 0.77, dust);
-    vec3 gasLight = gas * darkLane * (blue * (0.3 + 0.85*billow + 0.35*strand)
-                                    + vec3(1.90, 0.24, 0.48) * knots);
-    vec3 disk = vec3(0.13, 0.10, 0.24) * exp(-3.1*r*r) * rim * (0.45 + billow);
-    vec3 bulge = vec3(1.52, 0.59, 0.17) * exp(-6.5*r) + vec3(3.3, 2.9, 2.1) * exp(-22.0*r);
-    return (gasLight + disk + bulge) * clamp(1.0 + 0.85*plane.y, 0.50, 1.55);
+vec3 galaxy(vec2 p) {
+    float scale = length(orbit);
+    GalaxyRay ray = galaxyRay(p, diskView, scale, GALAXY_BOUNDS);
+    if (ray.nearSide <= ray.farSide) return vec3(0);
+    mat2 unspin = transpose(rotation2(orbit/scale));
+    float drift = 0.145 * min(seconds, ignition);
+    float stepSize = (ray.nearSide-ray.farSide)/24.0;
+    vec3 light = vec3(0);
+    float transmittance = 1.0;
+    for (int i = 0; i < 24; ++i) {
+        vec3 samplePos = ray.origin + ray.direction*(ray.nearSide - (float(i)+0.5)*stepSize);
+        vec2 density = galaxyDensity(samplePos, unspin, drift);
+        float litRidge = smoothstep(0.12, 0.86, density.x);
+        vec3 armLight = mix(1.42*DEEP_BLUE, 3.1*ICE_BLUE, litRidge);
+        light += transmittance * stepSize *
+                 (density.x*armLight + density.y*2.65*ICE_BLUE);
+        transmittance *= exp(-stepSize*opticalDensity(density));
+    }
+    return light;
 }
 
 vec3 shock(vec2 p, float age) {
-    float r = length(p);
     float spread = 1.0 - exp(-2.55*age);
-    float radius = 0.90 * spread + 0.012;
-    vec2 q = p / radius;
-    float fog = clouds(vec3(q*3.0, 7.0 + 0.21*age));
-    float edge = r - radius * (0.96 + 0.12*fog);
-    float front = bell(edge / (0.004 + 0.014*spread));
-    float wake = bell((edge + 0.08*radius) / (0.012 + 0.12*radius));
-    return (vec3(0.22, 0.42, 0.73)*front + vec3(0.46, 0.11, 0.34)*wake*fog)
-         * (0.28 + fog) * exp(-3.6*age);
+    float radius = 0.62 * spread + 0.012;
+    vec3 squash = vec3(1.16, 0.95, 0.80);
+    GalaxyRay ray = galaxyRay(p, diskView, radius, 1.26*squash);
+    float stepSize = (ray.nearSide - ray.farSide)/16.0;
+    if (stepSize <= 0.0) return vec3(0);
+    vec3 light = vec3(0);
+    for (int i = 0; i < 16; ++i) {
+        vec3 q = (ray.origin + ray.direction*(ray.nearSide-(float(i)+0.5)*stepSize))/squash;
+        float fog = noise3(q*6.0 + vec3(4.1, 7.0 + age, 8.2));
+        float edge = length(q) - (0.91 + 0.18*fog);
+        float front = bell(edge/0.078);
+        float wake = bell((edge+0.14)/0.19);
+        light += stepSize * (1.22*ICE_BLUE*front + 1.35*DEEP_BLUE*wake*fog)
+                 * smoothstep(0.22,0.72,fog) * (0.70 + 0.30*q.z);
+    }
+    return light * exp(-2.3*age);
 }
 
 void main() {
@@ -67,22 +54,22 @@ void main() {
     float r = length(p);
     float age = max(0.0, seconds - ignition);
     float charge = clamp(seconds / ignition, 0.0, 1.0);
-    float fade = smoothstep(0.0, 0.24, seconds) * (1.0 - smoothstep(duration-1.45, duration, seconds));
+    float fade = smoothstep(0.0, 0.65, seconds) * (1.0 - smoothstep(duration-3.2, duration, seconds));
     float blast = smoothstep(0.0, 0.055, age);
     float flash = blast * exp(-5.0*age);
     vec3 light = vec3(0.0);
     if (age < 0.18) {
-        light += (0.22*galaxy(p,-0.065) + 0.53*galaxy(p,0.0) + 0.25*galaxy(p,0.065))
+        light += galaxy(p)
                * (1.0 - smoothstep(0.0, 0.18, age));
     }
     if (age > 0.0) {
-        light += shock(p, age) * blast;
-        light += vec3(3.7, 2.7, 2.0) * flash * exp(-r / (0.07 + 0.12*flash));
+        if (age < 2.5) light += shock(p, age) * blast * (1.0-smoothstep(2.0,2.5,age));
+        light += 3.8 * ICE_BLUE * flash * exp(-r / (0.07 + 0.12*flash));
     }
-    float star = 0.35 * pow(charge, 7.0) * exp(-12.0*age) + flash;
+    float star = 0.70 * pow(charge, 15.0) * exp(-12.0*age) + flash;
     float rays = exp(-abs(p.y + 0.035*p.x)*440.0 - abs(p.x)*8.5)
                + 0.31 * exp(-abs(p.x - 0.33*p.y)*470.0 - abs(p.y)*19.0);
-    light += vec3(1.0, 0.83, 0.72) * star * rays;
+    light += ICE_BLUE * star * rays;
     vec3 rgb = (1.0 - exp(-1.3*light)) * fade;
     float veil = fade * (0.12 + 0.40*bell(r/0.66));
     float alpha = mix(veil, 1.0, max(rgb.r, max(rgb.g, rgb.b)));

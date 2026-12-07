@@ -59,6 +59,22 @@ class VoiceProfileTests(unittest.TestCase):
         self.assertIn("abre discord", message)
         self.assertIn("1.5 s", message)
 
+    def test_calibration_reports_rejected_verification_and_missing_moonshine_call(self):
+        phrase = self.utterance(210)
+        signature = voice_profile.voice_signature(*phrase)
+        probe = voice_profile.WakeDiagnostic()
+        report = 'Confirmación de activación: Moonshine=" Hola. "\nSegundo intento de activación: Moonshine=""'
+        with patch.object(voice_profile, "load_profile", return_value=np.stack((signature, signature))):
+            probe.start("wake_acoustic")
+            probe.acoustic_clip(*phrase, verify_wake=lambda *_: (False, report))
+            code, message = probe.poll()
+            self.assertEqual(code, "no reconocida")
+            self.assertIn(report, message)
+        with patch.object(voice_profile, "load_profile", return_value=np.stack((signature,))):
+            probe.start("wake_acoustic")
+            probe.acoustic_clip(*phrase, verify_wake=self.fail)
+            self.assertIn("No se llamó a Moonshine", probe.poll()[1])
+
     def test_live_wake_recording_and_test_use_the_same_signature(self):
         phrase = self.utterance(210)
         signature = voice_profile.voice_signature(*phrase)
@@ -142,3 +158,53 @@ class VoiceProfileTests(unittest.TestCase):
             ):
                 self.assertFalse(voice_profile.matches_profile(b"", 16000, threshold=threshold))
                 self.assertTrue(voice_profile.matches_profile(b"", 16000, threshold=threshold))
+
+    def test_named_wake_profiles_persist_independently_and_keep_legacy_working(self):
+        previous, low, high = [voice_profile.voice_signature(*self.utterance(freq)) for freq in (210, 650, 1450)]
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            voice_profile, "PROFILE_PATH", Path(folder) / "wake-profile-v1.npy",
+        ):
+            original = voice_profile.wake_profile_path(None)
+            for _ in range(2):
+                voice_profile.save_sample(previous, original)
+            original_bytes = original.read_bytes()
+            self.assertTrue(voice_profile.compare_wake_signature(previous).accepted)
+            self.assertIsNone(voice_profile.compare_wake_signature(previous).profile)
+
+            for key, signature in (("wake_low", low), ("wake_high", high)):
+                path = voice_profile.wake_profile_path(key)
+                for _ in range(5):
+                    voice_profile.save_sample(signature, path)
+                comparison = voice_profile.compare_wake_signature(signature)
+                self.assertFalse(comparison.accepted)
+                voice_profile.save_sample(signature, path)
+
+            self.assertEqual(voice_profile.compare_wake_signature(low).profile, "wake_low")
+            self.assertEqual(voice_profile.compare_wake_signature(high).profile, "wake_high")
+            self.assertIsNone(voice_profile.compare_wake_signature(previous).profile)
+            voice_profile.clear_wake_samples(voice_profile.wake_profile_path("wake_low"))
+            self.assertEqual(voice_profile.compare_wake_signature(high).profile, "wake_high")
+            self.assertEqual(original.read_bytes(), original_bytes)
+
+    def test_one_matching_template_per_profile_cannot_be_combined(self):
+        phrase = voice_profile.voice_signature(*self.utterance(210))
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            voice_profile, "PROFILE_PATH", Path(folder) / "wake-profile-v1.npy",
+        ):
+            for profile in ("wake_low", "wake_high"):
+                path = voice_profile.wake_profile_path(profile)
+                voice_profile.save_sample(phrase, path)
+                for _ in range(5):
+                    voice_profile.save_sample(np.zeros_like(phrase), path)
+            self.assertFalse(voice_profile.compare_wake_signature(phrase).accepted)
+
+    def test_selection_keeps_all_metrics_of_best_valid_profile(self):
+        low = voice_profile.WakeComparison(0.93, 0.96, temporal=0.30, profile="wake_low")
+        high = voice_profile.WakeComparison(0.97, 0.99, temporal=0.09, profile="wake_high")
+        previous = voice_profile.WakeComparison(0.89, 0.97, temporal=0.70)
+        with patch.object(voice_profile, "_compare_profile", side_effect=[previous, low, high]):
+            self.assertIs(voice_profile.compare_wake_signature(np.zeros(voice_profile.SHAPE)), low)
+
+        aligned = voice_profile.WakeComparison(0.875, 0.99, profile="wake_high")
+        with patch.object(voice_profile, "_compare_profile", side_effect=[None, low, aligned]):
+            self.assertIs(voice_profile.compare_wake_signature(np.zeros(voice_profile.SHAPE)), low)

@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import math
+import unicodedata
 from collections import deque
 
 import numpy as np
 
 
 MODEL_LABEL = "Moonshine Tiny (es)"
+_ARCHES = {"tiny": "TINY_STREAMING", "small": "SMALL_STREAMING", "base": "BASE"}
 
 
-def load_transcriber():
+def load_transcriber(quality: str = "tiny"):
     from moonshine_voice import ModelArch, Transcriber, get_model_for_language
 
-    directory, architecture = get_model_for_language("es", ModelArch.TINY_STREAMING)
+    directory, architecture = get_model_for_language("es", getattr(ModelArch, _ARCHES[quality]))
     return Transcriber(directory, architecture)
 
 
-def transcribe(transcriber, pcm: bytes, rate: int) -> str:
+def transcribe(transcriber, pcm: bytes, rate: int, *, raw=False) -> str:
     signal = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
     if rate != 16000:
         spectrum = np.fft.rfft(signal)
@@ -27,11 +30,40 @@ def transcribe(transcriber, pcm: bytes, rate: int) -> str:
         count = round(len(signal) * 16000 / rate)
         signal = np.interp(np.arange(count) * rate / 16000, np.arange(len(signal)), signal)
     normalized = np.pad(signal / 32768, (800, 3200))
-    return " ".join(
-        line.text.strip()
-        for line in transcriber.transcribe_without_streaming(normalized.tolist(), 16000).lines
-        if line.text.strip()
-    )
+    lines = transcriber.transcribe_without_streaming(normalized.tolist(), 16000).lines
+    if raw:
+        return "\n".join(line.text for line in lines)
+    return " ".join(line.text.strip() for line in lines if line.text.strip())
+
+
+def wake_transcription_detail(text: str) -> str:
+    excerpt = json.dumps(text[:120], ensure_ascii=False)
+    escaped = "".join(ascii(char)[1:-1] if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else char
+                      for char in excerpt)
+    clipped = " [texto recortado]" if len(text) > 120 else ""
+    return f"Moonshine={escaped}{clipped}"
+
+
+def prepare_wake_retry(pcm: bytes, rate: int) -> bytes | None:
+    """Recorta el fondo al principio y al final, y realza la frase completa."""
+    if len(pcm) < rate // 2 or len(pcm) % 2:
+        return None
+    signal = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    signal -= signal.mean()
+    window = max(1, rate // 50)
+    frames = signal[:len(signal) // window * window].reshape(-1, window)
+    levels = np.sqrt(np.mean(frames**2, axis=1))
+    voiced = np.flatnonzero(levels >= max(30, np.percentile(levels, 20) * 2, levels.max() * 0.08))
+    if len(voiced) < 5:
+        return None
+    start = max(0, int(voiced[0]) * window - round(0.08 * rate))
+    end = min(len(signal), (int(voiced[-1]) + 1) * window + round(0.12 * rate))
+    phrase = signal[start:end]
+    peak = float(np.max(np.abs(phrase)))
+    if peak <= 0:
+        return None
+    gain = min(4.0, 24576.0 / peak)
+    return np.rint(phrase * gain).astype("<i2").tobytes()
 
 
 class SpeechChunks:

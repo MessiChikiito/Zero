@@ -198,7 +198,8 @@ class AcousticVoiceTests(unittest.TestCase):
             patch("core.voice_profile.input_device", return_value=(None, {
                 "default_samplerate": self.rate, "name": "Micrófono de prueba",
             })),
-            patch("core.voice_profile.matches_profile", return_value=True),
+            patch("core.voice_profile.compare_wake_audio",
+                  return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
             patch("core.moonshine_asr.load_transcriber") as load_transcriber,
             patch("core.moonshine_asr.SpeechChunks") as chunks,
             patch("core.moonshine_asr.transcribe", return_value="Hoy es cero.") as transcribe,
@@ -214,6 +215,42 @@ class AcousticVoiceTests(unittest.TestCase):
                          [DISCORD_CALL, f"{DISCORD_CALL} en juegos"])
         load_transcriber.assert_called_once()
         self.assertEqual([call.args[1] for call in transcribe.call_args_list], [b"wake"])
+
+    def test_named_music_can_be_dictated_in_acoustic_only_mode(self):
+        from contextlib import nullcontext
+        from core.voice_intent import (
+            NEXT_OPERA_TRACK, PLAY_OPERA_TRACK, PREVIOUS_OPERA_TRACK, RESUME_OPERA_TRACK, SHOW_OPERA_TRACK,
+        )
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, received = Mock(), Mock(), Mock()
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 7 + [EndOfAudio()]
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio",
+                  return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.SpeechChunks") as chunks,
+            patch("core.moonshine_asr.transcribe", side_effect=[
+                "Oye cero", "Abre Discord", "Pon la canción Instant Crush de Daft Punk.",
+                "Siguiente canción.", "Pon la canción anterior.", "Reproduce la música.", "Abre YouTube Music.",
+            ]),
+            patch.object(voice_acoustic, "recognize_command", return_value=None),
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            chunks.return_value.feed.side_effect = [b"wake", b"other", b"music", b"next", b"previous", b"resume", b"show"]
+            wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(), music_titles=True)
+        self.assertEqual([call.args[0] for call in received.call_args_list], [
+            PLAY_OPERA_TRACK + "Instant Crush de Daft Punk", NEXT_OPERA_TRACK, PREVIOUS_OPERA_TRACK,
+            RESUME_OPERA_TRACK, SHOW_OPERA_TRACK,
+        ])
 
     def test_listener_skips_transcription_on_command_match_and_keeps_text_fallback(self):
         from contextlib import nullcontext
@@ -280,4 +317,76 @@ class AcousticVoiceTests(unittest.TestCase):
         wake.assert_not_called()
         received.assert_not_called()
         load_transcriber.assert_not_called()
-        log.assert_any_call("Voz [alineación en prueba] Micrófono de prueba: actual=0.840, alineado=0.900")
+        log.assert_any_call("Voz [alineación] perfil=Perfil anterior (fuera del margen; no se llamó a Moonshine): "
+                            "actual=0.840, alineado=0.900")
+
+    def test_named_wake_profile_retries_transcription_without_logging_raw_text(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, log, wake = Mock(), Mock(), Mock(), Mock()
+        stream.read.side_effect = [(bytes(1600), False), EndOfAudio()]
+        audio.RawInputStream.return_value = nullcontext(stream)
+        comparison = voice_profile.WakeComparison(0.94, 0.95, temporal=0.8, profile="wake_high")
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch.dict("os.environ", {"ZERO_VOICE_TRACE": "1"}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Entrada de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio", return_value=comparison),
+            patch("core.moonshine_asr.SpeechChunks") as chunks,
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.prepare_wake_retry", return_value=b"retry"),
+            patch("core.moonshine_asr.transcribe", side_effect=["marcador de prueba", "oye cero"]) as asr,
+            patch.object(wake_word, "read_settings", return_value={"trace": True, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            chunks.return_value.feed.return_value = b"wake"
+            wake_word.listen_for_wake_word(wake, Mock(), log, threading.Event())
+        wake.assert_called_once()
+        self.assertEqual([call.args[1] for call in asr.call_args_list], [b"wake", b"retry"])
+        log.assert_any_call("Voz [segundo intento de activación] perfil=Voz alta · aceptada")
+        self.assertNotIn("marcador de prueba", str(log.call_args_list))
+
+    def test_rejected_wake_logs_raw_first_pass_and_distinguishes_retry_results(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        for sequence, reply, retry_outcome in (
+            (0.8, " Otro. ", 'descartada: frase no confirmada · Moonshine=" Otro. "'),
+            (0.8, "", 'descartada: sin transcripción · Moonshine=""'),
+            (0.8, RuntimeError("detalle interno"), "error de transcripción (RuntimeError)"),
+            (0.4, None, "no se llamó a Moonshine: no alcanzó el umbral del reintento"),
+        ):
+            with self.subTest(retry=retry_outcome):
+                audio, stream, log, wake = Mock(), Mock(), Mock(), Mock()
+                stream.read.side_effect = [(bytes(1600), False), EndOfAudio()]
+                audio.RawInputStream.return_value = nullcontext(stream)
+                comparison = voice_profile.WakeComparison(0.94, 0.95, temporal=sequence, profile="wake_high")
+                with (
+                    patch.dict("sys.modules", {"sounddevice": audio}),
+                    patch.dict("os.environ", {"ZERO_VOICE_TRACE": "1"}),
+                    patch("core.voice_profile.input_device", return_value=(None, {
+                        "default_samplerate": self.rate, "name": "Entrada de prueba",
+                    })),
+                    patch("core.voice_profile.compare_wake_audio", return_value=comparison),
+                    patch("core.moonshine_asr.SpeechChunks") as chunks,
+                    patch("core.moonshine_asr.load_transcriber"),
+                    patch("core.moonshine_asr.prepare_wake_retry", return_value=b"retry"),
+                    patch("core.moonshine_asr.transcribe", side_effect=["  Otra\nfrase. ", reply]) as asr,
+                    patch.object(wake_word, "read_settings", return_value={"trace": True, "acoustic_only": True}),
+                    self.assertRaises(EndOfAudio),
+                ):
+                    chunks.return_value.feed.return_value = b"wake"
+                    wake_word.listen_for_wake_word(wake, Mock(), log, threading.Event())
+                wake.assert_not_called()
+                self.assertEqual(asr.call_count, 1 if reply is None else 2)
+                log.assert_any_call('Voz [confirmación de activación] perfil=Voz alta · descartada: '
+                                    'frase no confirmada · Moonshine="  Otra\\nfrase. "')
+                log.assert_any_call(f"Voz [segundo intento de activación] perfil=Voz alta · {retry_outcome}")
+                self.assertNotIn("detalle interno", str(log.call_args_list))

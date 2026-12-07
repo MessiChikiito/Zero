@@ -1,16 +1,16 @@
 """Superficie OpenGL transparente que compone la supernova directamente en el monitor."""
 
+from math import cos, exp, sin
 from pathlib import Path
 
 import glfw
 import moderngl
 import numpy as np
-from math import cos, sin
 import win32con
 import win32gui
 
 from core.supernova import (
-    DISK_VIEW, DURATION, IGNITION, SHAKE_DURATION, STAR_COUNT, galaxy_rotation, galaxy_stars, shake_offset,
+    DURATION, IGNITION, SHAKE_DURATION, STAR_COUNT, galaxy_rotation, galaxy_stars, shake_offset,
 )
 
 
@@ -20,6 +20,16 @@ void main() {
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }
 """
+
+
+def _camera_view(elapsed):
+    t = max(0.0, elapsed / IGNITION)
+    if t > 1.0:
+        t = 1.0 + 0.24 * (1.0 - exp(-(t - 1.0) / 0.24))
+    tilt = 0.22 + 1.31 * sin(4.15*t)**2
+    roll = -0.32 + 0.68 * sin(4.4*t)
+    c, s = cos(roll), sin(roll)
+    return c, s, -s*cos(tilt), c*cos(tilt)
 
 
 class GlassSupernova:
@@ -54,16 +64,21 @@ class GlassSupernova:
             self.ctx = moderngl.create_context(require=330)
             self.ctx.viewport = (0, 0, *glfw.get_framebuffer_size(self.window))
             shaders = Path(__file__).parent
-            fragment = (shaders / "supernova.frag").read_text(encoding="utf-8")
-            self.program = self.ctx.program(vertex_shader=_VERTEX, fragment_shader=fragment)
+            volume = (shaders / "galaxy_volume.glsl").read_text(encoding="utf-8")
+
+            def with_volume(filename):
+                version, body = (shaders / filename).read_text(encoding="utf-8").split("\n", 1)
+                return f"{version}\n{volume}\n{body}"
+
+            self.program = self.ctx.program(vertex_shader=_VERTEX, fragment_shader=with_volume("supernova.frag"))
             self.triangle = self.ctx.vertex_array(self.program, [])
             self.star_program = self.ctx.program(
-                vertex_shader=(shaders / "galaxy_stars.vert").read_text(encoding="utf-8"),
+                vertex_shader=with_volume("galaxy_stars.vert"),
                 fragment_shader=(shaders / "galaxy_stars.frag").read_text(encoding="utf-8"),
             )
             self.star_buffer = self.ctx.buffer(galaxy_stars(STAR_COUNT))
             self.stars = self.ctx.vertex_array(self.star_program, [
-                (self.star_buffer, "4f 4f /i", "star", "velocity"),
+                (self.star_buffer, "4f 4f 2f /i", "star", "velocity", "model"),
             ])
             self.ctx.blend_func = (
                 moderngl.ONE, moderngl.ONE_MINUS_SRC_COLOR, moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA,
@@ -73,7 +88,6 @@ class GlassSupernova:
             self.noise.build_mipmaps()
             self.noise.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
             self.noise.use(0)
-            self.program["grain"].value = 0
             if desktop is None:
                 self.desktop = self.ctx.texture((1, 1), 3, bytes(3))
             else:
@@ -83,6 +97,7 @@ class GlassSupernova:
             self.program["desktop"].value = 1
             self.program["hasDesktop"].value = desktop is not None
             for program in (self.program, self.star_program):
+                program["grain"].value = 0
                 program["size"].value = self.ctx.viewport[2:]
                 program["ignition"].value = IGNITION
                 program["duration"].value = DURATION
@@ -96,11 +111,7 @@ class GlassSupernova:
 
     def _render(self, elapsed):
         orbit = galaxy_rotation(elapsed)
-        t = min(1.0, max(0.0, elapsed / IGNITION))
-        tilt = 0.86 + 0.44*sin(4.2*t)
-        roll = 0.30 + 0.26*sin(3.2*t)
-        c, s = cos(roll), sin(roll)
-        view = (c, s, -s*cos(tilt), c*cos(tilt))
+        view = _camera_view(elapsed)
         for program in (self.program, self.star_program):
             program["diskView"].value = view
             program["seconds"].value = elapsed
@@ -112,6 +123,8 @@ class GlassSupernova:
         previous = elapsed - shutter
         self.star_program["previousOrbit"].value = galaxy_rotation(previous)
         self.star_program["previousAge"].value = max(0.0, previous - IGNITION)
+        self.star_program["previousSeconds"].value = max(0.0, previous)
+        self.star_program["previousView"].value = _camera_view(previous)
         self.ctx.enable(moderngl.BLEND)
         self.stars.render(mode=moderngl.TRIANGLE_STRIP, vertices=4, instances=STAR_COUNT)
 

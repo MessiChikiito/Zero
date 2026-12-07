@@ -13,6 +13,7 @@ import struct
 import tempfile
 import wave
 from pathlib import Path
+from random import random
 
 RATE = 22050
 _VERSION = "v1"
@@ -31,6 +32,7 @@ EVENTS: dict[str, tuple[tuple[tuple[int, int], ...], float]] = {
 }
 
 _CACHE_DIR = Path(tempfile.gettempdir()) / f"zero-sfx-{_VERSION}"
+_SUPERNOVA_ALTERNATE = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero" / "sounds" / "supernova-alternate.wav"
 _files: dict[str, Path] = {}
 
 
@@ -102,6 +104,8 @@ def play(event: str) -> bool:
     if not enabled():
         return False
     path = file_for(event)
+    if event == "supernova" and _SUPERNOVA_ALTERNATE.is_file() and random() < 0.5:
+        path = _SUPERNOVA_ALTERNATE
     if path is None:
         return False
     try:

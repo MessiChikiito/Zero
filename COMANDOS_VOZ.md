@@ -19,13 +19,62 @@ otros cinco segundos sin una orden válida, se cierra. También puedes decir
 | «¿Qué hora es?» o «Dime la hora» | Muestra la hora local. |
 | «¿Qué día es hoy?» o «¿Cuál es la fecha?» | Muestra la fecha local. |
 | «Explota» | Colapsa un núcleo estelar en el centro del monitor, lanza una onda de plasma y hace temblar brevemente la imagen. |
-| «Pon música» | Abre el Reproductor lateral de Opera y reproduce la primera canción de Inicio en YouTube Music. |
+| «Pon música» | Abre una pestaña nueva de YouTube Music en Opera e intenta reproducir la primera canción disponible en Inicio. |
+| «Pon la canción Instant Crush de Daft Punk» | Busca el título y el artista en YouTube Music y lo reproduce en una pestaña de tu ventana de Opera. |
+| «Pausa la música» | Pausa la canción que Zero abrió por título en YouTube Music. |
+| «Reproduce la música» o «Reanuda la música» | Reanuda la canción desde donde quedó. |
+| «Siguiente canción» o «Canción anterior» | Cambia de pista en la cola de YouTube Music. |
+| «Abre reproductor de música» | Muestra la pestaña de YouTube Music en tu ventana de Opera para explorar Inicio o la cola a mano. |
 | «Abre Netflix» o «Abre Netflix con el perfil Messi» | Abre Netflix en Opera y selecciona el perfil Messi. |
+| «Log», «Abre el log» o «Abre los registros» | Abre el visor de registros de Zero con filtro y actualización automática. |
 | «Cerrar», «Cierra» o «Cierra el popup» | Cierra el popup de voz. |
 
 Para usar Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README.
 
 Si Zero muestra «Discord necesita el foco», cambia a Discord con Alt+Tab en un máximo de 12 segundos. Zero continúa con el canal que ya elegiste.
+
+## Multimedia y salida de audio
+
+«¿Qué está sonando?» despliega debajo del panel de voz una tarjeta con el
+contenido seleccionado por Windows, sus datos y la portada cuando está
+disponible. También indica si está en pausa.
+
+«Cambia el audio al monitor», «pasa el sonido a los audífonos» y «audio a la
+PC» seleccionan las salidas que configures en `.env`. Usa sus nombres exactos
+en Windows para `ZERO_AUDIO_OUTPUT_MONITOR`, `ZERO_AUDIO_OUTPUT_HEADPHONES`
+y `ZERO_AUDIO_OUTPUT_PC`, respectivamente.
+
+## Modo IA bajo demanda
+
+- «Modo IA» permite hacer preguntas de texto por voz o en el chat. Qwen3 4B
+  Instruct 2507 va mostrando la respuesta a medida que la genera en Ollama.
+- «Explícame esta ventana» analiza de forma local la ventana en primer plano.
+- «Sal del modo IA» vuelve al flujo habitual y descarga los modelos que usó el
+  modo. Ollama también los descarga tras dos minutos sin consultas.
+
+Si Windows registra un 60 % de carga o más en un mismo motor 3D atribuible a
+juegos reconocidos, el modo usa solo DeepSeek Flash para preguntas de texto
+con `ZERO_AI_DEEPSEEK_FLASH_KEY`. Las capturas se procesan en el equipo. Se
+pueden añadir nombres de ejecutables de juegos con `ZERO_AI_GAME_PROCESSES`.
+
+## Control de YouTube Music
+
+El control por título usa una extensión que se conecta con Zero y reproduce en
+una pestaña de **tu propia ventana de Opera**, así que conserva tus sesiones,
+historial y listas. Para instalarla una sola vez, abre **Zero → Calibrar voz** y
+pulsa **Instalar en Opera**: se abre la carpeta de la extensión. Entra en
+`opera://extensions`, activa **Modo de desarrollador**, pulsa **Cargar
+descomprimida** y elige esa carpeta. Si Zero actualiza la extensión, pulsa
+**Recargar** en su tarjeta.
+
+Las órdenes de pausa, reanudar y cambiar de canción usan la extensión cuando
+identifica una sesión activa en la pestaña. En los demás casos, Zero envía a
+Windows la tecla multimedia correspondiente para que la reciba la sesión que
+Windows tenga seleccionada, incluido el Reproductor lateral de Opera. En esta
+ruta, pausa y reanudar comparten la tecla que alterna los dos estados.
+
+Si el título se entiende mal, Zero lo vuelve a reconocer con un segundo modelo
+antes de darse por vencido; por eso a veces tarda unos segundos de más.
 
 ## Abrir destinos
 
@@ -105,6 +154,7 @@ entienda. Pulsa **Grabar muestra** tres veces y di la misma frase corta en
 cada toma. Por ejemplo, puedes asociar «pon música» a «abre Spotify».
 Para «Explota», el perfil ya aparece en **Zero → Explota**.
 Para las órdenes de Opera, graba las muestras en **Opera → Pon música** y **Opera → Abrir Netflix · Messi**.
+Los controles del reproductor por título se calibran en **Opera → YouTube Music**.
 
 **Probar reconocimiento** comprueba el audio del perfil seleccionado sin
 ejecutar la orden. En **Muestras guardadas** puedes elegir una toma o el

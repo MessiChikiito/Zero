@@ -15,6 +15,19 @@ class VoiceIntentTests(unittest.TestCase):
         self.addCleanup(names.stop)
         names.start()
 
+    def test_windows_media_phrases_resolve_to_local_commands(self):
+        cases = {
+            "¿Qué está sonando?": "que esta sonando",
+            "Cambia el audio al monitor": "audio a monitor",
+            "Pasa el sonido a los audífonos": "audio a audifonos",
+            "Cambia la salida de audio a la PC": "audio a pc",
+            "Cambia a auriculares": "audio a audifonos",
+        }
+        for phrase, command in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(resolve_command(phrase, exact_only=True), command)
+                self.assertIn(command, editable_commands())
+
     def test_bookmarks_are_preferred_when_they_exist(self):
         with mock.patch(
             "core.voice_intent._bookmark_url",
@@ -63,6 +76,16 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual(spoken_command("Abre Netflix"), OPEN_NETFLIX_MESSI)
         self.assertEqual(spoken_command("Abre Netflix con el perfil Messi"), OPEN_NETFLIX_MESSI)
         self.assertIsNone(spoken_command("ayer dije pon música"))
+
+    def test_log_command_opens_the_log_viewer_and_can_be_trained(self):
+        from core.voice_intent import OPEN_ZERO_LOG
+
+        self.assertEqual(spoken_command("Log"), OPEN_ZERO_LOG)
+        self.assertEqual(spoken_command("Abre los registros"), OPEN_ZERO_LOG)
+        self.assertEqual(spoken_command("Abre el log"), OPEN_ZERO_LOG)
+        self.assertEqual(resolve_command("abre el log"), OPEN_ZERO_LOG)
+        self.assertIsNone(spoken_command("ayer dije log"))
+        self.assertIn(OPEN_ZERO_LOG, editable_commands())
 
     def test_local_questions_and_scoped_choice_answers(self):
         from datetime import datetime
@@ -128,6 +151,8 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual(resolve_command("juega a minecraft"), "abre minecraft")
 
     def test_wake_transcription_requires_a_complete_variant(self):
+        from core.voice_profile import WakeComparison
+
         for phrase in ("Hola, Zero.", "Oye cero", "Ola Cero.", "hoy cero", "Hoy es cero.", "Hoy es Zero.",
                        "hoy es oro", "Oye, cerro.", "Hoy es enero.", "¡Oíslo!", "Oye, eso no.",
                        "Oye, solo.", "oísdro.", "oyeselo", "oye, se lo"):
@@ -137,11 +162,68 @@ class VoiceIntentTests(unittest.TestCase):
                        "oye solo un momento", "oye se lo doy"):
             self.assertFalse(confirms_wake(phrase))
 
+        for phrase in ("Hoy es 0.", "Oye, Selo."):
+            self.assertTrue(confirms_wake(phrase))
+        for phrase, score, sequence in (
+            ("Oye, Dero.", 0.887, 0.592),
+            ("Hoy es Dero.", 0.903, 0.772),
+            ("Hoy es Ero.", 0.901, 0.751),
+            ("Hoy a cero.", 0.898, 0.658),
+            ("Oye, sev.", 0.916, 0.756),
+        ):
+            self.assertTrue(confirms_wake(phrase, WakeComparison(score, 0.90, temporal=sequence)))
+            self.assertFalse(confirms_wake(phrase, WakeComparison(score, 0.90, temporal=0.30)))
+            self.assertFalse(confirms_wake(phrase))
+        self.assertFalse(confirms_wake("Puede ser.", WakeComparison(0.92, 0.93, temporal=0.90)))
+
+        for phrase, score, sequence in (
+            ("Oye, celo.", 0.887, 0.783),
+            ("Hoy es de Rodríguez.", 0.904, 0.494),
+            ("Hoy es el día de hoy.", 0.919, 0.745),
+        ):
+            self.assertTrue(confirms_wake(phrase, WakeComparison(score, 0.88, temporal=sequence)))
+            self.assertFalse(confirms_wake(phrase))
+        self.assertFalse(confirms_wake("Oye, celo.", WakeComparison(0.887, 0.88, temporal=0.30)))
+        self.assertFalse(confirms_wake("Hoy es de Rodríguez.", WakeComparison(0.888, 0.88, temporal=0.30)))
+
+        for phrase, score, sequence in (
+            ("Hoy es de ropa.", 0.907, 0.698),
+            (". Hoy es dr.", 0.928, 0.680),
+            ("Hoy es de noviembre.", 0.919, 0.745),
+            ("Hoy es derog.", 0.913, 0.703),
+            ("Hoy es de Rock.", 0.913, 0.703),
+            ("Hoy es el Op.", 0.925, 0.736),
+        ):
+            self.assertTrue(confirms_wake(phrase, WakeComparison(score, score, temporal=sequence)))
+            self.assertFalse(confirms_wake(phrase, WakeComparison(0.889, 0.91, temporal=sequence)))
+            self.assertFalse(confirms_wake(phrase, WakeComparison(score, score, temporal=0.55)))
+            self.assertFalse(confirms_wake(phrase))
+
+        self.assertTrue(confirms_wake("Oye, espero.", WakeComparison(0.935, 0.935, temporal=0.673)))
+        self.assertTrue(confirms_wake("Oye, espero.", WakeComparison(0.914, 0.914, temporal=0.544)))
+        self.assertFalse(confirms_wake("Oye, espero.", WakeComparison(0.90, 0.92, temporal=0.544)))
+        self.assertFalse(confirms_wake("Hoy es", WakeComparison(0.925, 0.93, temporal=0.736)))
+
+        self.assertTrue(confirms_wake(". Hoy es de Europa.", WakeComparison(0.874, 0.885)))
+        self.assertFalse(confirms_wake("Hoy es de Europa.", WakeComparison(0.874, 0.880)))
+        self.assertFalse(confirms_wake("Hoy es de Europa.", WakeComparison(0.867, 0.890)))
+        self.assertFalse(confirms_wake("Hoy es de Europa."))
+
+    def test_requested_music_title_requires_an_explicit_play_request(self):
+        from core.voice_intent import requested_track
+
+        self.assertEqual(requested_track("Pon la canción Instant Crush de Daft Punk."),
+                         "Instant Crush de Daft Punk")
+        self.assertEqual(requested_track("Reproduce Blinding Lights en YouTube Music"), "Blinding Lights")
+        self.assertIsNone(requested_track("Pon música en Opera"))
+        self.assertIsNone(requested_track("Me gusta la canción Instant Crush"))
+        self.assertIsNone(requested_track("Abre YouTube Music"))
+
     def test_wake_requires_both_checks_on_the_same_clip(self):
         import threading
         from unittest.mock import Mock, patch
 
-        from core import wake_word
+        from core import voice_profile, wake_word
 
         class Finished(BaseException):
             pass
@@ -158,7 +240,8 @@ class VoiceIntentTests(unittest.TestCase):
               patch("core.voice_profile.input_device", return_value=(0, {"default_samplerate": 16000, "name": "prueba"})),
               patch("core.moonshine_asr.load_transcriber"),
               patch("core.moonshine_asr.SpeechChunks", return_value=chunks),
-              patch("core.voice_profile.matches_profile", side_effect=[False, True, True, True]),
+              patch("core.voice_profile.compare_wake_audio",
+                    side_effect=[None, *[voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)] * 3]),
               patch("core.moonshine_asr.transcribe", side_effect=["Hola", RuntimeError("ASR"), "oísdro."]) as asr,
               patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": False})):
             with self.assertRaises(Finished):

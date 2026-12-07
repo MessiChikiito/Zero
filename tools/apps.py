@@ -18,7 +18,7 @@ import time
 import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, unquote, urlparse
 
 from tools.registry import tools_registry
 
@@ -612,12 +612,9 @@ def _menu_via(path: str) -> str:
 
 def _installed_epic_game(name: str) -> str | None:
     program_data = os.environ.get("ProgramData")
-    if not program_data:
-        return None
-
-    manifests = Path(program_data) / "Epic/EpicGamesLauncher/Data/Manifests"
     matches = set()
-    for manifest in manifests.glob("*.item"):
+    manifests = Path(program_data) / "Epic/EpicGamesLauncher/Data/Manifests" if program_data else None
+    for manifest in manifests.glob("*.item") if manifests is not None else ():
         try:
             data = json.loads(manifest.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
@@ -636,6 +633,68 @@ def _installed_epic_game(name: str) -> str | None:
 
     if len(matches) == 1:
         return f"com.epicgames.launcher://apps/{matches.pop()}?action=launch&silent=true"
+    if matches:
+        return None
+    registered = _registered_epic_game(name)
+    if registered or name != "fortnite" or os.name != "nt":
+        return registered
+    return _fortnite_desktop_uri()
+
+
+def _fortnite_desktop_uri() -> str | None:
+    """Recupera el enlace de Epic creado en el escritorio para Fortnite."""
+    from win32com.shell import shell, shellcon
+
+    try:
+        desktop = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_DESKTOPDIRECTORY, None, 0))
+    except OSError:
+        desktop = _user_folder("Desktop")
+
+    matches = set()
+    for shortcut in desktop.rglob("Fortnite.url"):
+        try:
+            body = shortcut.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            continue
+        match = re.search(
+            r"^URL=com\.epicgames\.launcher://apps/([\w:%.-]+)\?action=launch(?:&silent=true)?\r?$",
+            body, re.I | re.M,
+        )
+        if match:
+            identifier = unquote(match[1])
+            if re.fullmatch(r"[\w.-]+:[\w.-]+:Fortnite", identifier, re.I):
+                matches.add(identifier)
+    if len(matches) == 1:
+        return f"com.epicgames.launcher://apps/{quote_plus(matches.pop())}?action=launch&silent=true"
+    return None
+
+
+def _registered_epic_game(name: str) -> str | None:
+    if os.name != "nt":
+        return None
+
+    import winreg
+
+    # Las instalaciones recientes de Epic pueden registrar el juego por usuario.
+    registration = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\EpicGames-{name}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, registration) as game:
+            display, _ = winreg.QueryValueEx(game, "DisplayName")
+            location, _ = winreg.QueryValueEx(game, "InstallLocation")
+            icon, _ = winreg.QueryValueEx(game, "DisplayIcon")
+            uninstall, _ = winreg.QueryValueEx(game, "UninstallString")
+    except OSError:
+        return None
+
+    icon_path, _, icon_index = icon.rpartition(",")
+    executable = Path((icon_path if icon_index.lstrip("-").isdigit() else icon).strip(' "'))
+    if (_normalize(display) != name or not location or executable.suffix.lower() != ".exe"
+            or not executable.is_relative_to(Path(location)) or not executable.is_file()):
+        return None
+    match = re.search(r'"com\.epicgames\.launcher://apps/([\w:%.-]+)\?action=uninstall"', uninstall, re.I)
+    if match:
+        # Solo se reutiliza el identificador. El comando de desinstalación nunca se ejecuta.
+        return f"com.epicgames.launcher://apps/{match[1]}?action=launch&silent=true"
     return None
 
 
@@ -879,6 +938,8 @@ LAUNCHER_PROCESSES = {
     "steam", "steamwebhelper", "steamservice", "gameoverlayui", "epicgameslauncher",
     "eosoverlayrenderer", "battle.net", "galaxyclient", "riotclientux",
 }
+FORTNITE_CLIENT = "fortniteclient-win64-shipping"
+FORTNITE_STARTUP = ("fortnitebootstrapper", "fortnitelauncher", f"{FORTNITE_CLIENT}_eac_eos")
 
 
 def _steam_game_processes() -> set[str]:
@@ -965,12 +1026,16 @@ def _verify_launch(titles, via: str, before_games: set[str], timeout: float) -> 
 
     wanted = [_window_key(title) for title in titles if len(title) >= 3]
     discord = wanted == [_window_key("discord")]
+    fortnite = wanted == [_window_key("fortnite")]
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for entry in window_entries():
             if entry.get("process") in LAUNCHER_PROCESSES:
                 continue
-            if discord:
+            if fortnite:
+                if entry.get("process") == FORTNITE_CLIENT:
+                    return {"window_title": entry["title"]}
+            elif discord:
                 title = entry["title"].casefold()
                 if entry.get("process") == "discord" and (title == "discord" or title.endswith(" - discord")):
                     return {"window_title": entry["title"]}
@@ -1002,6 +1067,17 @@ def _verify_launch(titles, via: str, before_games: set[str], timeout: float) -> 
     },
 )
 def open_application(app: str) -> Dict[str, Any]:
+    key = _normalize(app)
+    if key == "fortnite" and os.name == "nt":
+        processes = subprocess.run(
+            ["tasklist.exe", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, errors="replace",
+            check=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW,
+        ).stdout.casefold()
+        if f'"{FORTNITE_CLIENT}.exe",' in processes:
+            return {"status": "already_running", "app": "Fortnite", "via": "Windows"}
+        if any(f'"{name}.exe",' in processes for name in FORTNITE_STARTUP):
+            return {"status": "launching", "app": "Fortnite", "via": "Windows"}
     target, via = _resolve_target(app)
     before_games = _steam_game_processes() if via == "Steam" else set()
     _launch(target)
@@ -1011,8 +1087,7 @@ def open_application(app: str) -> Dict[str, Any]:
         "bloc de notas": ("bloc de notas", "notepad"), "notepad": ("bloc de notas", "notepad"),
         "minecraft": ("minecraft",), "minecraft launcher": ("minecraft",),
     }
-    key = _normalize(app)
-    titles = aliases.get(key, (key,) if via in {"Steam", "menu inicio", "catalogo de inicio"} else ())
+    titles = aliases.get(key, (key,) if via in {"Steam", "Epic Games", "menu inicio", "catalogo de inicio"} else ())
     if (titles or via == "Steam") and os.name == "nt":
         # Steam/Epic tardan en levantar (a veces arrancan Steam primero).
         if via in {"Steam", "Epic Games"} or key in {"minecraft", "minecraft launcher"}:

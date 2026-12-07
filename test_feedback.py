@@ -61,6 +61,27 @@ class FeedbackTests(unittest.TestCase):
         self.assertTrue(str(path).endswith("success.wav"))
         self.assertEqual(flags, 1 | 2 | 4)
 
+    def test_supernova_chooses_each_impact_without_affecting_charge(self):
+        alternate = feedback._CACHE_DIR / "alternate.wav"
+        alternate.write_bytes(feedback.render("ack"))
+        fake = mock.Mock(SND_FILENAME=1, SND_ASYNC=2, SND_NODEFAULT=4)
+        with (
+            mock.patch.dict(sys.modules, {"winsound": fake}),
+            mock.patch.object(feedback, "enabled", return_value=True),
+            mock.patch.object(feedback, "_SUPERNOVA_ALTERNATE", alternate),
+            mock.patch.object(feedback, "random", side_effect=[0.0, 0.5]) as roll,
+        ):
+            self.assertTrue(feedback.play("supernova-charge"))
+            self.assertTrue(feedback.play("supernova"))
+            self.assertTrue(feedback.play("supernova"))
+            alternate.unlink()
+            self.assertTrue(feedback.play("supernova"))
+        self.assertEqual(roll.call_count, 2)
+        self.assertEqual(
+            [Path(call.args[0]).name for call in fake.PlaySound.call_args_list],
+            ["supernova-charge.wav", "alternate.wav", "supernova.wav", "supernova.wav"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
