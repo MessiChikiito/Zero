@@ -276,3 +276,21 @@ class DiscordRoutineTests(unittest.TestCase):
             [word("Juegos", 531, 520)],
             [word("Los", 1000, 520), word("Papus", 1030, 520)],
         ], "juegos"))
+
+
+class DiscordMusicTests(unittest.TestCase):
+    def test_posted_messages_ignore_items_without_automation_id(self):
+        from core.discord_music import _posted_ids
+
+        link = "m!play https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+        posted = mock.Mock()
+        posted.element_info = SimpleNamespace(automation_id="chat-messages-42", name=f"Tú {link}")
+        broken = mock.Mock()
+        broken.element_info = SimpleNamespace(automation_id=None, name=None)
+        other = mock.Mock()
+        other.element_info = SimpleNamespace(automation_id="chat-messages-43", name="hola")
+        page = mock.Mock()
+        page.descendants.return_value = [broken, other, posted]
+
+        self.assertEqual(_posted_ids(page, link), {"chat-messages-42"})
+        self.assertEqual(_posted_ids(None, link), set())

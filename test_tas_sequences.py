@@ -3,11 +3,14 @@ import tkinter as tk
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
+from queue import Queue
+from threading import Event
 from unittest.mock import Mock, call, patch
 
 from core import tas_sequences as tas
 from core import voice_settings, wake_word
 from core.tas_editor import TASEditor
+from core.tas_hotkeys import TASHotkeys, normalize_hotkey
 
 
 TARGET = {"title": "Aplicación de prueba", "exe": r"C:\Apps\Example.exe"}
@@ -55,6 +58,17 @@ class TASStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ya corresponde"):
             wake_word.validate_command_aliases("abre discord", ["discord"])
 
+    def test_global_hotkey_is_optional_persisted_and_unique(self):
+        data = {"name": "Guardar captura", "window": TARGET, "steps": [KEY]}
+        key = tas.save_sequence({**data, "hotkey": "alt + CTRL + m"})
+        self.assertEqual(tas.load_sequences()[key]["hotkey"], "Ctrl+Alt+M")
+        with self.assertRaisesRegex(ValueError, "ya está asignado"):
+            tas.save_sequence({**data, "name": "Otra acción", "hotkey": "Ctrl+Alt+M"})
+        tas.save_sequence({**data, "name": "Guardar imagen"}, key)
+        self.assertEqual(tas.load_sequences()[key]["hotkey"], "Ctrl+Alt+M")
+        tas.save_sequence({**data, "hotkey": ""}, key)
+        self.assertEqual(tas.load_sequences()[key], data)
+
     def test_editor_orders_steps_and_sends_saved_action_to_voice_editor(self):
         try:
             root = tk.Tk()
@@ -66,6 +80,7 @@ class TASStorageTests(unittest.TestCase):
         editor = TASEditor(root, Mock(), voice)
         editor.name.set("Guardar captura")
         editor.target = TARGET
+        editor.hotkey.set("ctrl+alt+m")
         editor._set_step(KEY, None)
         editor._set_step(WAIT, None)
         editor._move(-1)
@@ -73,7 +88,111 @@ class TASStorageTests(unittest.TestCase):
         editor._voice()
         key = editor.sequence_id
         self.assertEqual(tas.load_sequences()[key]["steps"], [WAIT, KEY])
+        self.assertEqual(tas.load_sequences()[key]["hotkey"], "Ctrl+Alt+M")
         voice.assert_called_once_with(tas.sequence_command(key))
+
+
+class TASHotkeyTests(unittest.TestCase):
+    def test_rejects_reserved_and_ordinary_typing_keys(self):
+        for hotkey in ("M", "Shift+M", "Ctrl+Ctrl+M", "Ctrl+Shift+F8", "Ctrl+Alt+Z", "Ctrl+Shift+Z", "Ctrl+F12",
+                       "Suprimir", "Ctrl+Suprimir"):
+            with self.subTest(hotkey=hotkey), self.assertRaises(ValueError):
+                normalize_hotkey(hotkey)
+        self.assertEqual(normalize_hotkey("shift + alt + f5"), "Alt+Shift+F5")
+
+    def test_push_to_talk_tracks_the_registered_key_without_running_tas(self):
+        from core.tas_hotkeys import PUSH_TO_TALK_ID
+
+        messages = Queue()
+        states = Queue()
+        released = Event()
+        delivered = Mock()
+        user32 = Mock()
+
+        def peek(message, *_):
+            if messages.empty():
+                return False
+            message._obj.wParam = messages.get_nowait()
+            return True
+
+        def key_state(vk):
+            self.assertEqual(vk, 0x2E)
+            states.put(not released.is_set())
+            return 0 if released.is_set() else 0x8000
+
+        user32.PeekMessageW.side_effect = peek
+        user32.GetAsyncKeyState.side_effect = key_state
+        with patch("core.tas_hotkeys.ctypes.windll.user32", user32):
+            hotkeys = TASHotkeys(delivered)
+            try:
+                for alias in ("Suprimir", "Supr", "Delete", "Del"):
+                    self.assertEqual(normalize_hotkey(alias, push_to_talk=True), "Suprimir")
+                self.assertEqual(normalize_hotkey("F6", push_to_talk=True), "F6")
+                with hotkeys.change(PUSH_TO_TALK_ID, normalize_hotkey("Delete", push_to_talk=True)):
+                    pass
+                user32.RegisterHotKey.assert_called_once_with(None, 1, 0x4000, 0x2E)
+                self.assertEqual(hotkeys.push_to_talk_state(), (1, False))
+                messages.put(1)
+                self.assertTrue(states.get(timeout=1))
+                self.assertEqual(hotkeys.push_to_talk_state(), (1, True))
+
+                released.set()
+                with hotkeys.change("a", "Ctrl+Alt+M"):
+                    pass
+                with hotkeys.change("a", ""):
+                    pass
+                self.assertEqual(hotkeys.push_to_talk_state(), (1, False))
+                delivered.assert_not_called()
+            finally:
+                hotkeys.close()
+
+    def test_waits_for_release_and_preserves_existing_binding_on_failed_save(self):
+        delivered = Queue()
+        held = Event()
+        released = Event()
+        messages = Queue()
+        user32 = Mock()
+
+        def peek(message, *_):
+            if messages.empty():
+                return False
+            message._obj.wParam = messages.get_nowait()
+            return True
+
+        def key_state(vk):
+            if vk == 0x11 and not released.is_set():
+                held.set()
+                return 0x8000
+            return 0
+
+        user32.PeekMessageW.side_effect = peek
+        user32.GetAsyncKeyState.side_effect = key_state
+        with patch("core.tas_hotkeys.ctypes.windll.user32", user32):
+            hotkeys = TASHotkeys(lambda key, token: delivered.put((key, token)))
+            try:
+                with hotkeys.change("a", "Ctrl+Alt+M"):
+                    pass
+                user32.RegisterHotKey.assert_called_with(None, 1, 0x4003, ord("M"))
+                messages.put(1)
+                self.assertTrue(held.wait(timeout=1))
+                self.assertTrue(delivered.empty())
+                released.set()
+                self.assertEqual(delivered.get(timeout=1), ("a", 1))
+
+                user32.RegisterHotKey.return_value = False
+                with self.assertRaisesRegex(ValueError, "no está disponible"), hotkeys.change("a", "Ctrl+Alt+P"):
+                    self.fail("El atajo ocupado no debe guardarse")
+                user32.RegisterHotKey.return_value = True
+                with self.assertRaises(OSError), hotkeys.change("a", "Ctrl+Alt+P"):
+                    raise OSError("No se pudo guardar")
+                user32.UnregisterHotKey.assert_called_once_with(None, 3)
+                self.assertTrue(hotkeys.matches("a", 1, "Ctrl+Alt+M"))
+                with hotkeys.change("a", ""):
+                    pass
+                self.assertFalse(hotkeys.matches("a", 1, "Ctrl+Alt+M"))
+                user32.UnregisterHotKey.assert_called_with(None, 1)
+            finally:
+                hotkeys.close()
 
 
 class TASChatTests(unittest.IsolatedAsyncioTestCase):
@@ -144,6 +263,34 @@ class TASReplayTests(unittest.TestCase):
         progress = Mock()
         tas.replay({"window": TARGET, "steps": [CLICK, KEY]}, step=2, progress=progress)
         self.assertIn(call("tas_step:2:2"), progress.call_args_list)
+
+    def test_named_wait_continues_when_a_unique_control_becomes_enabled(self):
+        action = tas.validate_step({"kind": "wait_control", "name": "Exportar", "timeout": 2})
+        button = Mock()
+        button.is_enabled.side_effect = [False, True]
+        with patch("pywinauto.Desktop") as desktop:
+            window = desktop.return_value.window.return_value.wrapper_object.return_value
+            window.descendants.return_value = [button]
+            tas.replay({"window": TARGET, "steps": [action, KEY]})
+        self.assertEqual(window.descendants.call_args_list, [call(title="Exportar"), call(title="Exportar")])
+
+    def test_visual_wait_can_continue_without_clicking(self):
+        import pyautogui
+
+        action = tas.validate_step({"kind": "wait_visual", "point": CLICK["point"], "timeout": 2})
+        tas._patch_at.side_effect = [b"\xff" * tas.PATCH_LENGTH, bytes(tas.PATCH_LENGTH)]
+        tas.replay({"window": TARGET, "steps": [action]})
+        self.assertEqual(tas._patch_at.call_count, 2)
+        pyautogui.click.assert_not_called()
+
+    def test_visual_timeout_reports_step_and_prevents_later_input(self):
+        import pyautogui
+
+        action = tas.validate_step({"kind": "wait_visual", "point": CLICK["point"], "timeout": 0.1})
+        tas._patch_at.return_value = b"\xff" * tas.PATCH_LENGTH
+        with self.assertRaisesRegex(RuntimeError, r"Paso 1: Agoté .* esperando la imagen"):
+            tas.replay({"window": TARGET, "steps": [action, KEY]})
+        pyautogui.keyDown.assert_not_called()
 
     def test_focus_loss_between_keys_releases_modifier_and_does_not_finish_chord(self):
         import pyautogui

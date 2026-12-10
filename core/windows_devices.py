@@ -203,8 +203,32 @@ def change_windows_device(device, enabled):
 
 
 def _audio_output(devices, name):
-    matches = [device for device in devices if device.FriendlyName.casefold() == name.casefold()]
-    return matches[0] if len(matches) == 1 else None
+    """Empareja por nombre exacto y, si no, por contención única («LG FHD» → «LG FHD (NVIDIA…)»)."""
+    def key(value):
+        return " ".join(value.casefold().replace("(", " ").replace(")", " ").split())
+
+    def contains(longer, shorter):
+        words, wanted = longer.split(), shorter.split()
+        if not wanted or len(wanted) > len(words):
+            return False
+        return any(words[index:index + len(wanted)] == wanted
+                   for index in range(len(words) - len(wanted) + 1))
+
+    wanted = key(name)
+    exact = [device for device in devices if key(device.FriendlyName) == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        return None
+    partial = [device for device in devices
+               if contains(key(device.FriendlyName), wanted) or contains(wanted, key(device.FriendlyName))]
+    return partial[0] if len(partial) == 1 else None
+
+
+def _active_outputs(devices):
+    names = sorted({device.FriendlyName for device in devices})
+    shown = ", ".join(names[:3]) + ("…" if len(names) > 3 else "")
+    return shown or "ninguna"
 
 
 def change_audio_output(target):
@@ -225,25 +249,36 @@ def change_audio_output(target):
             devices = AudioUtilities.GetAllDevices(flow, DEVICE_STATE.ACTIVE.value)
             device = _audio_output(devices, name)
             if device is None:
-                return f"No encontré una única salida activa llamada {name}.", "unverified"
+                return f"No encontré «{name}». Salidas activas: {_active_outputs(devices)}.", "unverified"
             roles = (ERole.eConsole, ERole.eMultimedia)
             enumerator = AudioUtilities.GetDeviceEnumerator()
             previous = {role: enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() for role in roles}
             changed = [role for role in roles if previous[role] != device.id]
-            try:
-                if changed:
-                    AudioUtilities.SetDefaultDevice(device.id, roles=changed)
-                if all(enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() == device.id for role in roles):
+
+            def applied():
+                return all(enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() == device.id
+                           for role in roles)
+
+            if changed:
+                # Windows aplica el cambio con un pequeño retardo en algunos equipos.
+                deadline = time.monotonic() + 1.5
+                while not applied() and time.monotonic() < deadline:
+                    try:
+                        AudioUtilities.SetDefaultDevice(device.id, roles=list(changed))
+                    except (OSError, COMError):
+                        break
+                    time.sleep(0.12)
+                if applied():
                     return f"Salida de audio: {device.FriendlyName}.", "verified"
-            except (OSError, COMError):
-                pass
+            if applied():
+                return f"Salida de audio: {device.FriendlyName}.", "verified"
             for role in changed:
                 try:
                     if enumerator.GetDefaultAudioEndpoint(flow, role.value).GetId() != previous[role]:
                         AudioUtilities.SetDefaultDevice(previous[role], roles=[role])
                 except (OSError, COMError):
                     pass
-            return f"Windows no confirmó el cambio a {name}.", "unverified"
+            return f"Windows no confirmó el cambio a {device.FriendlyName}.", "unverified"
         finally:
             pythoncom.CoUninitialize()
 

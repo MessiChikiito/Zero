@@ -11,7 +11,10 @@ from pathlib import Path
 
 import numpy as np
 
-from core.voice_intent import CLOSE_POPUP, DISCORD_STOP_SHARE_PHRASES, SHUTDOWN_ANSWERS, STOP_DISCORD_SHARE
+from core.voice_intent import (
+    AUDIO_OUTPUT_COMMANDS, CLOSE_POPUP, DISCORD_MUSIC_PROMPT, DISCORD_STOP_SHARE_PHRASES,
+    SHUTDOWN_ANSWERS, STOP_DISCORD_SHARE,
+)
 from core.voice_profile import PROFILE_PATH as WAKE_PROFILE_PATH
 
 
@@ -26,6 +29,9 @@ COMMAND_DURATION_MS = (220, 2600)
 SHORT_REPLY_DURATION_MS = (120, 1000)
 MIN_DURATION_RATIO = 0.74
 MAX_DURATION_RATIO = 1.35
+# Ventaja mínima de distancia para resolver un empate acústico entre órdenes parecidas
+# («audio a monitor» frente a «audio a audífonos»). Sin ventaja clara se descarta.
+COMMAND_MARGIN = 0.02
 
 
 @lru_cache(maxsize=4)
@@ -198,22 +204,99 @@ def acoustic_distance(bands: np.ndarray, template: np.ndarray) -> float:
     return float(costs[frames, frames] / frames)
 
 
-def matches_signature(signature: tuple[np.ndarray, int], samples: np.ndarray) -> bool:
-    if len(samples) < REQUIRED_SAMPLES:
-        return False
+def _compatible_distances(signature, samples):
     bands, duration_ms = signature
-    votes = 0
     for sample in samples:
         duration_ratio = duration_ms / int(sample["duration_ms"])
-        if MIN_DURATION_RATIO <= duration_ratio <= MAX_DURATION_RATIO and acoustic_distance(bands, sample["bands"]) <= MAX_DISTANCE:
+        if MIN_DURATION_RATIO <= duration_ratio <= MAX_DURATION_RATIO:
+            yield acoustic_distance(bands, sample["bands"])
+
+
+def _match_details(signature, samples):
+    votes = compatible = 0
+    best = float("inf")
+    for distance in _compatible_distances(signature, samples):
+        compatible += 1
+        best = min(best, distance)
+        if distance <= MAX_DISTANCE:
             votes += 1
             if votes == 2:
-                return True
-    return False
+                break
+    return votes, compatible, best
 
 
-def matching_commands(signature: tuple[np.ndarray, int], profiles: dict[str, np.ndarray]) -> tuple[str, ...]:
-    return tuple(command for command, samples in profiles.items() if matches_signature(signature, samples))
+def matches_signature(signature: tuple[np.ndarray, int], samples: np.ndarray) -> bool:
+    return len(samples) >= REQUIRED_SAMPLES and _match_details(signature, samples)[0] == 2
+
+
+def matching_commands(signature: tuple[np.ndarray, int], profiles: dict[str, np.ndarray],
+                      *, rejected=None) -> tuple[str, ...]:
+    matches = []
+    for command, samples in profiles.items():
+        if len(samples) < REQUIRED_SAMPLES:
+            continue
+        votes, compatible, distance = _match_details(signature, samples)
+        if votes == 2:
+            matches.append(command)
+        elif rejected is not None:
+            rejected[command] = (votes, compatible, distance)
+    return tuple(matches)
+
+
+def discord_music_prefix(audio: bytes, rate: int) -> bytes | None:
+    if len(audio) % 2 or len(audio) < rate * 2:
+        return None
+    profiles = recognition_profiles()
+    samples = profiles.get(DISCORD_MUSIC_PROMPT)
+    if samples is None or len(samples) < REQUIRED_SAMPLES:
+        return None
+    signal = np.frombuffer(audio, dtype="<i2")
+    block = rate // 100
+    if not block:
+        return None
+    levels = np.std(signal[:len(signal) // block * block].reshape(-1, block), axis=1)
+    voiced = np.flatnonzero(levels >= max(35, float(levels.max()) * 0.10)) if len(levels) else []
+    if len(voiced) < 2:
+        return None
+    start = max(0, int(voiced[0]) - 3)
+    minimum = int(np.percentile(samples["duration_ms"], 20) * MIN_DURATION_RATIO / 10)
+    maximum = int(np.percentile(samples["duration_ms"], 90) * MAX_DURATION_RATIO / 10)
+    for end in range(start + maximum, start + minimum - 1, -10):
+        if end + 30 >= len(levels):
+            continue
+        signature = command_signature(audio[start * block * 2:end * block * 2], rate)
+        if signature is not None and matches_signature(signature, samples):
+            if resolve_matches(signature, profiles, matching_commands(signature, profiles)) == DISCORD_MUSIC_PROMPT:
+                return audio[end * block * 2:]
+    return None
+
+
+def best_distance(signature: tuple[np.ndarray, int], samples) -> float:
+    """Distancia mínima entre la frase y las muestras de duración compatible."""
+    return min(_compatible_distances(signature, samples), default=float("inf"))
+
+
+def clear_winner(signature: tuple[np.ndarray, int], profiles: dict[str, np.ndarray],
+                 matches: tuple[str, ...]) -> tuple[str | None, list[tuple[str, float]]]:
+    """Gana la orden claramente más cercana; si el empate es real, no hay orden."""
+    scores = sorted((best_distance(signature, profiles[command]), command) for command in matches)
+    if len(scores) < 2 or not np.isfinite(scores[0][0]):
+        return None, []
+    margin = scores[1][0] - scores[0][0]
+    return (scores[0][1] if margin >= COMMAND_MARGIN else None), scores
+
+
+def resolve_matches(signature: tuple[np.ndarray, int], profiles: dict[str, np.ndarray],
+                    matches: tuple[str, ...]) -> str | None:
+    """Orden final para las coincidencias acústicas de una frase.
+
+    Solo la salida de audio desempata por cercanía: son acciones equivalentes y
+    reversibles. Apagar la PC o silenciar el micro exigen un patrón sin dudas.
+    """
+    command = command_from_matches(matches)
+    if command is not None or not set(matches) <= set(AUDIO_OUTPUT_COMMANDS) or len(matches) < 2:
+        return command
+    return clear_winner(signature, profiles, matches)[0]
 
 
 def command_from_matches(matches: tuple[str, ...]) -> str | None:
@@ -269,14 +352,17 @@ def _closing_tail_signature(audio, rate, samples):
     return command_signature(audio[max(0, int(starts[-1]) - 3) * block * 2:], rate)
 
 
-def recognize_command(audio: bytes, rate: int, *, on_rejection=None, allow_close_tail=False) -> str | None:
+def recognize_command(audio: bytes, rate: int, *, on_rejection=None, allow_close_tail=False, choices=None) -> str | None:
     profiles = recognition_profiles()
+    if choices is not None:
+        profiles = {command: profiles[command] for command in choices if command in profiles}
     if not any(len(samples) >= REQUIRED_SAMPLES for samples in profiles.values()):
         if on_rejection is not None:
             on_rejection("ninguna orden tiene suficientes muestras")
         return None
     signature = command_signature(audio, rate)
-    matches = matching_commands(signature, profiles) if signature is not None else ()
+    rejected = {} if on_rejection is not None else None
+    matches = matching_commands(signature, profiles, rejected=rejected) if signature is not None else ()
     if allow_close_tail and not matches and CLOSE_POPUP in profiles:
         tail = _closing_tail_signature(audio, rate, profiles[CLOSE_POPUP])
         if tail is not None and matching_commands(tail, profiles) == (CLOSE_POPUP,):
@@ -285,12 +371,24 @@ def recognize_command(audio: bytes, rate: int, *, on_rejection=None, allow_close
         if on_rejection is not None:
             on_rejection("no pude extraer una frase válida del audio")
         return None
-    command = command_from_matches(matches)
+    command = resolve_matches(signature, profiles, matches)
     if command is None and on_rejection is not None:
         if matches:
-            names = ", ".join(matches[:4])
-            extra = f" y {len(matches) - 4} más" if len(matches) > 4 else ""
+            _, scores = clear_winner(signature, profiles, matches)
+            names = ", ".join(f"{name} ({score:.3f})" for score, name in scores[:4])
+            extra = f" y {len(scores) - 4} más" if len(scores) > 4 else ""
             on_rejection(f"coincidencia ambigua entre {names}{extra}")
         else:
-            on_rejection(f"ninguna orden obtuvo dos coincidencias (frase de {signature[1]} ms)")
+            closest = sorted((name for name in rejected if rejected[name][1]),
+                             key=lambda name: (-rejected[name][0], rejected[name][2]))[:3]
+            if DISCORD_MUSIC_PROMPT in rejected and DISCORD_MUSIC_PROMPT not in closest:
+                closest.append(DISCORD_MUSIC_PROMPT)
+            details = []
+            for name in closest:
+                votes, compatible, distance = rejected[name]
+                score = f", distancia mínima {distance:.3f}" if compatible else ""
+                details.append(f"«{name}» ({votes}/2 coincidencias, duración compatible con "
+                               f"{compatible}/{len(profiles[name])} muestras{score})")
+            suffix = f" · límite {MAX_DISTANCE:.3f} · " + "; ".join(details) if details else ""
+            on_rejection(f"ninguna orden obtuvo dos coincidencias (frase de {signature[1]} ms){suffix}")
     return command

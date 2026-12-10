@@ -40,6 +40,26 @@ class WindowsMediaTests(unittest.TestCase):
         self.assertIsNone(_audio_output([hands_free], name))
         self.assertIsNone(_audio_output([headphones, SimpleNamespace(FriendlyName=name)], name))
 
+    def test_audio_output_accepts_a_unique_short_or_prefix_name(self):
+        tv = SimpleNamespace(FriendlyName="LG FHD (NVIDIA High Definition Audio)")
+        speakers = SimpleNamespace(FriendlyName="Altavoces (Realtek(R) Audio)")
+        headphones = SimpleNamespace(FriendlyName="Headphones (Realtek(R) Audio)")
+        devices = [speakers, headphones, tv]
+        # El nombre del .env puede quedarse corto cuando Windows renombra el endpoint.
+        self.assertIs(_audio_output(devices, "LG FHD"), tv)
+        self.assertIs(_audio_output(devices, "lg fhd"), tv)
+        self.assertIs(_audio_output(devices, "Altavoces"), speakers)
+        # «Realtek» aparece en dos salidas: mejor no cambiarla a ciegas.
+        self.assertIsNone(_audio_output(devices, "Realtek"))
+
+    def test_unknown_output_lists_the_active_devices(self):
+        from core.windows_devices import _active_outputs
+
+        outputs = [SimpleNamespace(FriendlyName="Uno"), SimpleNamespace(FriendlyName="Dos"),
+                   SimpleNamespace(FriendlyName="Tres"), SimpleNamespace(FriendlyName="Cuatro")]
+        self.assertEqual(_active_outputs(outputs), "Cuatro, Dos, Tres…")
+        self.assertEqual(_active_outputs([]), "ninguna")
+
     @unittest.skipUnless(os.name == "nt", "Selector multimedia de Windows")
     def test_switch_preserves_communications_and_restores_a_partial_change(self):
         from pycaw.pycaw import AudioUtilities, ERole

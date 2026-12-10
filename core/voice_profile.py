@@ -95,9 +95,9 @@ class WakeDiagnostic:
         with self.lock:
             return self.deadline > time.monotonic() and self.mode in _ACOUSTIC_MODES
 
-    def acoustic_clip(self, audio: bytes, rate: int, *, verify_wake=None) -> None:
+    def acoustic_clip(self, audio: bytes, rate: int, *, verify_wake=None, confirm_music_or_ai=None) -> None:
         from core import voice_acoustic
-        from core.voice_intent import SHUTDOWN_ANSWERS
+        from core.voice_intent import MUSIC_OR_AI, SHUTDOWN_ANSWERS
 
         with self.lock:
             if self.deadline <= time.monotonic():
@@ -120,19 +120,24 @@ class WakeDiagnostic:
                 except OSError:
                     result = ("error", "No pude guardar la muestra en el perfil local.")
             else:
-                matches = voice_acoustic.matching_commands(
-                    signature, voice_acoustic.recognition_profiles(shutdown=short_reply),
-                )
-                command = voice_acoustic.command_from_matches(matches)
-                if len(matches) > 1:
-                    names = ", ".join(f"«{name}»" for name in matches[:3])
-                    extra = f" y {len(matches) - 3} más" if len(matches) > 3 else ""
+                profiles = voice_acoustic.recognition_profiles(shutdown=short_reply)
+                matches = voice_acoustic.matching_commands(signature, profiles)
+                command = voice_acoustic.resolve_matches(signature, profiles, matches)
+                confirmed = (confirm_music_or_ai(audio, rate)
+                             if confirm_music_or_ai and target in MUSIC_OR_AI else None)
+                if confirmed:
+                    result = ("detectada" if confirmed == target else "otra orden",
+                              f"Moonshine distinguió «{confirmed}» al transcribir las palabras.")
+                elif len(matches) > 1:
+                    _, scores = voice_acoustic.clear_winner(signature, profiles, matches)
+                    names = ", ".join(f"«{name}»" for _, name in scores[:3])
+                    extra = f" y {len(scores) - 3} más" if len(scores) > 3 else ""
                     if command and target in matches:
-                        result = ("detectada", f"Coincide con {names}{extra}. Todas detienen el directo.")
+                        result = ("detectada", f"Coincide con {names}{extra}. Ganó «{command}» por cercanía.")
                     elif command:
-                        result = ("otra orden", f"Coincide con {names}{extra}. Todas detienen el directo.")
+                        result = ("otra orden", f"Coincide con {names}{extra}. Ganó «{command}» por cercanía.")
                     else:
-                        result = ("ambigua", f"Coincide con {names}{extra}. Zero descartaría la orden.")
+                        result = ("ambigua", f"Coincide con {names}{extra}. El empate impide elegir una orden.")
                 elif matches == (target,):
                     result = ("detectada", f"El patrón coincide con «{target}».")
                 elif matches:

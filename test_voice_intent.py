@@ -22,11 +22,28 @@ class VoiceIntentTests(unittest.TestCase):
             "Pasa el sonido a los audífonos": "audio a audifonos",
             "Cambia la salida de audio a la PC": "audio a pc",
             "Cambia a auriculares": "audio a audifonos",
+            "Audio a audífonos": "audio a audifonos",
+            "audio audífonos": "audio a audifonos",
+            "Pon el audio en los cascos": "audio a audifonos",
+            "Manda el sonido a las bocinas": "audio a pc",
+            "Audio a la pantalla": "audio a monitor",
+            "audio a audífonos por favor": "audio a audifonos",
         }
         for phrase, command in cases.items():
             with self.subTest(phrase=phrase):
                 self.assertEqual(resolve_command(phrase, exact_only=True), command)
                 self.assertIn(command, editable_commands())
+        self.assertIsNone(resolve_command("abre audífonos", exact_only=True))
+        self.assertIsNone(resolve_command("audio", exact_only=True))
+
+    def test_presence_commands_work_in_chat_and_voice(self):
+        command = "modo desconectado"
+        for phrase in ("Modo desconectado", "Modo desconectado."):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(resolve_command(phrase, exact_only=True), command)
+                self.assertEqual(spoken_command(phrase), command)
+                self.assertIn(command, editable_commands())
+        self.assertIsNone(resolve_command("Modo conectado", exact_only=True))
 
     def test_bookmarks_are_preferred_when_they_exist(self):
         with mock.patch(
@@ -76,6 +93,62 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual(spoken_command("Abre Netflix"), OPEN_NETFLIX_MESSI)
         self.assertEqual(spoken_command("Abre Netflix con el perfil Messi"), OPEN_NETFLIX_MESSI)
         self.assertIsNone(spoken_command("ayer dije pon música"))
+
+    def test_open_music_maximizes_the_zero_browser(self):
+        from core.voice_intent import OPERA_TRACK_ACTIONS, SHOW_OPERA_TRACK
+
+        # Una sola orden: «abre reproductor de música» y «abre música» ya no se duplican.
+        self.assertEqual(OPERA_TRACK_ACTIONS[SHOW_OPERA_TRACK], "maximize")
+        for phrase in ("Abre reproductor de música", "Abre el reproductor de música", "Abre música",
+                       "Abre Music", "Abre la música", "Abre YouTube Music"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(spoken_command(phrase), SHOW_OPERA_TRACK)
+        self.assertIn(SHOW_OPERA_TRACK, editable_commands())
+        self.assertEqual(sum(1 for command in OPERA_TRACK_ACTIONS
+                             if OPERA_TRACK_ACTIONS[command] in {"show", "maximize"}), 1)
+
+    def test_next_page_command_is_only_a_choice_for_the_song_list(self):
+        from core.voice_intent import MUSIC_MORE
+
+        self.assertEqual(MUSIC_MORE, "siguiente")
+        self.assertIn(MUSIC_MORE, editable_commands())
+        # Fuera de la lista no debe convertirse en otra orden.
+        self.assertIsNone(spoken_command("siguiente"))
+
+    def test_discord_music_prompt_can_be_trained(self):
+        from core.voice_intent import DISCORD_MUSIC_PROMPT
+
+        for phrase in ("Pon en Discord la canción", "Reproduce en Discord la canción"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(spoken_command(phrase), DISCORD_MUSIC_PROMPT)
+        self.assertIn(DISCORD_MUSIC_PROMPT, editable_commands())
+
+    def test_misheard_discord_still_routes_the_track(self):
+        from core.voice_intent import (
+            discord_music_prompt_request, requested_discord_track, requested_track,
+        )
+
+        heard = {
+            'Ponen disco en la canción "I Will Survive".': "I Will Survive",
+            'Ponen disco a la canción "I Will Survival".': "I Will Survival",
+            "Pon en discor la canción Zombie": "Zombie",
+            "Pon la canción Bohemian Rhapsody en disco": "Bohemian Rhapsody",
+            "Pon en discord la canción Instant Crush de Daft Punk": "Instant Crush de Daft Punk",
+        }
+        for phrase, title in heard.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(requested_discord_track(phrase), title)
+        # Sin destino, la misma frase sigue siendo para el navegador de Zero.
+        self.assertEqual(requested_track("Pon la canción Instant Crush"), "Instant Crush")
+        for prompt in ("Pon en Discord la canción", "Ponen disco en la cancion", "Pon en disco la cancion"):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(discord_music_prompt_request(prompt), "pon en discord la cancion")
+
+    def test_titles_with_disco_are_not_sent_to_discord(self):
+        from core.voice_intent import requested_discord_track, requested_track
+
+        self.assertIsNone(requested_discord_track("Pon la canción Disco Inferno"))
+        self.assertEqual(requested_track("Pon la canción Disco Inferno"), "Disco Inferno")
 
     def test_log_command_opens_the_log_viewer_and_can_be_trained(self):
         from core.voice_intent import OPEN_ZERO_LOG

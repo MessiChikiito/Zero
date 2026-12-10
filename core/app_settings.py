@@ -13,7 +13,14 @@ from core.hud_settings import HudSettings
 from core.voice_animation import DEFAULT_STYLE, STYLES
 
 PATH = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero" / "settings-v1.json"
-_DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE, "voice_hud": asdict(HudSettings())}
+_OPACITY = 88
+_DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE, "voice_hud": asdict(HudSettings()),
+             "window_opacity": _OPACITY}
+
+
+def _window_opacity_percent(value):
+    candidates = (value.get("chat"), value.get("panels")) if isinstance(value, dict) else (value,)
+    return next((percent for percent in candidates if type(percent) is int and 55 <= percent <= 100), _OPACITY)
 
 
 @lru_cache(maxsize=4)
@@ -33,6 +40,8 @@ def _load(path: Path, mtime: int, size: int):
         settings["voice_style"] = visual
     if isinstance(data.get("voice_hud"), dict):
         settings["voice_hud"] = asdict(HudSettings.from_mapping(data["voice_hud"]))
+    if "window_opacity" in data:
+        settings["window_opacity"] = _window_opacity_percent(data["window_opacity"])
     return settings
 
 
@@ -52,6 +61,8 @@ def save_settings(data) -> None:
         raise ValueError("El estilo de voz no existe.")
     if "voice_hud" in current:
         current["voice_hud"] = asdict(HudSettings.from_mapping(current["voice_hud"]))
+    if "window_opacity" in current:
+        current["window_opacity"] = _window_opacity_percent(current["window_opacity"])
     PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=PATH.parent, mode="w", encoding="utf-8", delete=False,
@@ -81,3 +92,12 @@ def voice_hud_settings() -> HudSettings:
 
 def save_voice_hud(settings: HudSettings) -> None:
     save_settings({"voice_hud": asdict(settings)})
+
+
+def window_opacity():
+    return read_settings().get("window_opacity", _OPACITY) / 100
+
+
+def apply_panel_opacity(window):
+    window._zero_panel_opacity = True
+    window.attributes("-alpha", window_opacity())

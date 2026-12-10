@@ -281,9 +281,8 @@ class VoicePanelView:
         self._origin = (0, 0)
         self.art = None
 
-    def configure(self, settings, palette, scale, *, backdrop=None):
+    def configure(self, settings, palette, scale, *, backdrop=None, opacity=1.0):
         scale = max(0.05, scale)
-        opacity = settings.opacity_pct / 100 if backdrop else 1.0
         panel = palette.get("PANEL", PANEL)
         signal = palette.get("SIGNAL", SIGNAL)
         text = palette.get("TEXT", TEXT)

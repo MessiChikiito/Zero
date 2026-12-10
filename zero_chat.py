@@ -27,7 +27,8 @@ from urllib.parse import quote, urlsplit
 from pathlib import Path
 from tkinter import font as tkfont, ttk
 
-from core.editor_style import editor_theme, style_caption
+from core.app_settings import apply_panel_opacity, window_opacity
+from core.editor_style import apply_dropdown_opacity, editor_theme, style_caption
 from core.hud_settings import PANEL_HEIGHT, PANEL_WIDTH, panel_position
 from core.ui_theme import (
     ACCENT, ACCENT_HOVER, BG, BLUE, BORDER, DISPLAY_FONT, ERROR_COLOR, MONO_FONT,
@@ -46,6 +47,10 @@ SESSION_ID = os.getenv("ZERO_SESSION_ID", "overlay")
 LOGS_DIR = BASE_DIR / "logs"
 
 PLACEHOLDER = "Pregúntame o pídeme una acción…"
+
+# La lista muestra tantas canciones como opciones de voz («opción uno»…).
+MUSIC_PAGE_SIZE = 6
+MUSIC_SEARCH_LIMIT = MUSIC_PAGE_SIZE * 5
 
 PHASE_LABELS = {
     "planning": "Interpretando la orden",
@@ -152,6 +157,75 @@ def paint_grip(canvas, color):
 FRAME_MS = 16
 CHAT_ENTER_MS = 340
 CHAT_ENTER_OFFSET = 60
+
+
+def show_menu_dropdown(anchor, menu, *, selected=None):
+    previous = getattr(anchor, "_zero_menu_popup", None)
+    if previous is not None and previous.winfo_exists():
+        previous.destroy()
+        return
+    last = menu.index("end")
+    if last is None:
+        return
+    parent = anchor.winfo_toplevel()
+    popup = anchor._zero_menu_popup = tk.Toplevel(parent, bg=BORDER, padx=1, pady=1)
+    popup.withdraw()
+    popup.title("Zero · Opciones")
+    popup.overrideredirect(True)
+    popup.attributes("-topmost", True)
+    apply_panel_opacity(popup)
+    body = tk.Frame(popup, bg=PANEL, padx=4, pady=4)
+    body.pack(fill="both", expand=True)
+    enabled = []
+
+    def invoke(index):
+        popup.destroy()
+        menu.invoke(index)
+
+    for index in range(last + 1):
+        kind = menu.type(index)
+        if kind == "separator":
+            tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=3)
+            continue
+        state = menu.entrycget(index, "state")
+        label = menu.entrycget(index, "label")
+        if kind == "radiobutton":
+            mark = "●" if menu.entrycget(index, "value") == selected else "○"
+            label = f"{mark}  {label}"
+        button = tk.Button(
+            body, text=label, state=state,
+            command=lambda i=index: invoke(i), relief="flat", anchor="w", padx=11, pady=4,
+            bg=PANEL, fg=TEXT, activebackground=SURFACE, activeforeground=TEXT,
+            disabledforeground=MUTED, font=("Segoe UI", 10),
+        )
+        button.pack(fill="x")
+        if state != "disabled":
+            enabled.append(button)
+
+    def dismiss_if_unfocused():
+        if popup.winfo_exists() and popup.focus_get() not in (popup, *enabled):
+            popup.destroy()
+
+    def move_focus(direction):
+        current = popup.focus_get()
+        if current in enabled:
+            enabled[(enabled.index(current) + direction) % len(enabled)].focus_set()
+        return "break"
+
+    popup.bind("<FocusOut>", lambda _event: popup.after_idle(dismiss_if_unfocused))
+    popup.bind("<Escape>", lambda _event: popup.destroy())
+    popup.bind("<Up>", lambda _event: move_focus(-1))
+    popup.bind("<Down>", lambda _event: move_focus(1))
+    popup.bind("<Return>", lambda _event: popup.focus_get().invoke() if popup.focus_get() in enabled else None)
+    popup.update_idletasks()
+    left, top, right, bottom = monitor_bounds(anchor)
+    width, height = popup.winfo_reqwidth(), popup.winfo_reqheight()
+    anchor_x, anchor_y = anchor.winfo_rootx(), anchor.winfo_rooty()
+    x = max(left, min(anchor_x, right - width))
+    y = max(top, min(anchor_y + anchor.winfo_height(), bottom - height))
+    popup.geometry(f"{x:+d}{y:+d}")
+    popup.deiconify()
+    (enabled[0] if enabled else popup).focus_force()
 
 
 def motion_enabled():
@@ -275,6 +349,7 @@ class VoicePopup:
         self._playback_peaks = deque([0.0] * PLAYBACK_BAR_COUNT, maxlen=PLAYBACK_BAR_COUNT)
         self._offset = 0
         self._alpha = 0.0
+        self._base_opacity = window_opacity()
         self._cancel_transition = lambda: None
         self._cancel_accent = lambda: None
         self._accent = SIGNAL
@@ -332,6 +407,7 @@ class VoicePopup:
         from core.ui_theme import color_profiles
 
         self._style = voice_style()
+        self._base_opacity = window_opacity()
         profiles, selected = color_profiles()
         palette = profiles[selected]
         self._cancel_accent()
@@ -495,6 +571,16 @@ class VoicePopup:
             self._resize_canvas(*self._placement[2:4])
             self._paint_position(self._offset, self._alpha)
 
+    def panel_rect(self):
+        """Rectángulo del panel en pantalla (None si está oculto)."""
+        if self.window.state() == "withdrawn":
+            return None
+        x, y, width, height, _ = self._placement
+        return x, y, width, height
+
+    def monitor(self):
+        return self._monitor
+
     def dismiss_after(self, duration_ms):
         self._cancel_dismiss()
         self._dismiss_job = self.window.after(duration_ms, self._dismiss)
@@ -612,6 +698,11 @@ class VoicePopup:
         visible = self.window.state() != "withdrawn" and not self._leaving
         self._cancel_accent = animate_frames(self.window, 180, paint, motion=self._motion and visible)
 
+    def refresh_opacity(self):
+        self._base_opacity = window_opacity()
+        if self.window.state() != "withdrawn":
+            self._paint_position(self._offset, self._alpha)
+
     def _paint_position(self, offset, alpha):
         self._offset, self._alpha = offset, alpha
         x, y, _, _, scale = self._placement
@@ -619,7 +710,7 @@ class VoicePopup:
             "left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1), "fade": (0, 0),
         }[self._layout.slide_direction]
         x, y = round(x + dx * offset * scale), round(y + dy * offset * scale)
-        opacity = round(alpha * self._layout.opacity_pct / 100, 3)
+        opacity = round(alpha * self._base_opacity, 3)
         if self._media_active:
             visible = round(self._media_card.size[1] * self._media_reveal)
             _, top, _, bottom = self._monitor
@@ -694,13 +785,15 @@ class LogViewer:
         wrapper = ttk.Frame(panel)
         wrapper.pack(fill="both", expand=True, pady=(10, 8))
         self.text = tk.Text(
-            wrapper, width=104, height=26, wrap="none", font=("Consolas", 10),
+            wrapper, width=104, height=26, wrap="word", font=("Consolas", 10),
             bg=BG, fg=TEXT, insertbackground=SIGNAL, relief="flat",
         )
-        scroll = ttk.Scrollbar(wrapper, orient="vertical", command=self.text.yview)
-        self.text.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.text.pack(side="left", fill="both", expand=True)
+        vertical = ttk.Scrollbar(wrapper, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=vertical.set)
+        wrapper.rowconfigure(0, weight=1)
+        wrapper.columnconfigure(0, weight=1)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
 
         actions = ttk.Frame(panel)
         actions.pack(fill="x")
@@ -808,7 +901,8 @@ def voice_tas_actions():
 class SettingsWindow:
     """Registro de actividad y frases de voz, en una sola ventana."""
 
-    def __init__(self, root, open_tas=None, on_visual=None, open_calibration=None):
+    def __init__(self, root, open_tas=None, on_visual=None, open_calibration=None, on_opacity=None, *,
+                 on_push_to_talk=None):
         from tkinter import ttk
 
         from core.app_settings import activity_log_enabled
@@ -841,6 +935,9 @@ class SettingsWindow:
         colors = ttk.Frame(self.tabs, padding=14)
         self.tabs.add(colors, text="Colores")
         self._build_color_tab(colors)
+        windows = ttk.Frame(self.tabs, padding=14)
+        self.tabs.add(windows, text="Ventanas")
+        self._build_opacity_tab(windows, on_opacity)
         ttk.Label(calibration, text="Perfiles acústicos", font=("Segoe UI", 12, "bold")).pack(anchor="w")
         ttk.Label(
             calibration, text="Graba la activación de Zero y las frases de tus acciones. Puedes probarlas sin ejecutarlas.",
@@ -860,6 +957,8 @@ class SettingsWindow:
             wraplength=475, justify="left",
         ).pack(anchor="w")
         self._build_wake_monitor_picker(calibration)
+        if on_push_to_talk is not None:
+            self._build_push_to_talk(calibration, on_push_to_talk)
         panel = self.voice_tab
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(3, weight=1)
@@ -928,6 +1027,40 @@ class SettingsWindow:
         self._refresh_actions()
         self._load()
         self.window.lift()
+
+    def _build_opacity_tab(self, panel, on_opacity):
+        from tkinter import ttk
+
+        from core.app_settings import save_settings
+
+        ttk.Label(panel, text="Ventanas y desplegables", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(4, 0))
+        row = ttk.Frame(panel)
+        row.pack(fill="x", pady=(4, 12))
+        percent = tk.IntVar(master=panel, value=round(window_opacity() * 100))
+        ttk.Scale(row, from_=55, to=100, value=percent.get(),
+                  command=lambda value: percent.set(round(float(value)))).pack(side="left", fill="x", expand=True)
+        ttk.Label(row, textvariable=percent, width=4, anchor="e").pack(side="left")
+        ttk.Label(row, text="%").pack(side="left")
+
+        def save_opacity():
+            try:
+                save_settings({"window_opacity": percent.get()})
+            except OSError as exc:
+                self.status.set(str(exc))
+                return
+            if on_opacity is not None:
+                on_opacity()
+            else:
+                from core.editor_style import refresh_window_opacity
+                refresh_window_opacity(self.window)
+            if self._hud_editor is not None and self._hud_editor.window.winfo_exists():
+                self._hud_editor.refresh_preview()
+            if self._hud_demo is not None and self._hud_demo.window.winfo_exists():
+                self._hud_demo.refresh_opacity()
+            self.status.set("Opacidad guardada.")
+
+        ttk.Label(panel, text="Incluye el panel de voz.").pack(anchor="w", pady=(0, 12))
+        ttk.Button(panel, text="Guardar opacidad", command=save_opacity).pack(anchor="w")
 
     def _build_color_tab(self, panel):
         from tkinter import colorchooser
@@ -1061,6 +1194,36 @@ class SettingsWindow:
         self.wake_monitor_picker.configure(postcommand=refresh)
         self.wake_monitor_picker.bind("<<ComboboxSelected>>", choose)
         refresh()
+
+    def _build_push_to_talk(self, panel, save_hotkey):
+        from tkinter import ttk
+
+        from core.tas_hotkeys import PUSH_TO_TALK_KEYS
+        from core.voice_settings import read_settings
+
+        ttk.Label(panel, text="Pulsar para hablar", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(12, 4))
+        row = ttk.Frame(panel)
+        row.pack(anchor="w")
+        self.push_to_talk = ttk.Combobox(row, width=18, values=tuple(PUSH_TO_TALK_KEYS))
+        self.push_to_talk.set(read_settings()["push_to_talk"])
+        self.push_to_talk.pack(side="left")
+
+        def apply(value):
+            try:
+                hotkey = save_hotkey(value)
+            except (OSError, ValueError) as exc:
+                self.status.set(str(exc))
+                return
+            self.push_to_talk.set(hotkey)
+            self.status.set(f"Mantén {hotkey}, di una orden entrenada y suelta." if hotkey
+                            else "Pulsar para hablar desactivado.")
+
+        ttk.Button(row, text="Guardar", command=lambda: apply(self.push_to_talk.get())).pack(side="left", padx=6)
+        ttk.Button(row, text="Desactivar", command=lambda: apply("")).pack(side="left")
+        ttk.Label(
+            panel, text="Elige Suprimir o una tecla F, o escribe una combinación como Ctrl+Alt+M.",
+            wraplength=475, justify="left",
+        ).pack(anchor="w", pady=(4, 0))
 
     def _build_animation_tab(self, panel, on_visual):
         from tkinter import ttk
@@ -1358,14 +1521,15 @@ VoiceSettingsWindow = SettingsWindow
 class VoiceCalibration:
     """Administra y prueba la voz de Zero desde el perfil seleccionado."""
 
-    def __init__(self, root, *, open_music=None, install_music=None):
+    def __init__(self, root, *, open_music=None):
         from tkinter import ttk
 
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Calibrar voz")
-        self.window.geometry("900x600")
-        self.window.minsize(765, 550)
+        self.window.geometry("980x640")
+        self.window.minsize(840, 560)
         self.window.attributes("-topmost", True)
+        apply_panel_opacity(self.window)
         self.window.configure(bg=BG)
         self.selected = None
         self.profiles = {}
@@ -1373,17 +1537,39 @@ class VoiceCalibration:
 
         self.pending_profiles = {OPEN_ZERO_CHAT, OPEN_ZERO_LOG, OPEN_ZERO_SETTINGS}
         self.profile_rows = {}
+        self.all_commands = ()
         self.busy = False
         self.sample_index = 0
         self.chart_mode = tk.StringVar(master=self.window, value="Mapa de calor")
 
-        sidebar = tk.Frame(self.window, bg=PANEL, width=230)
+        sidebar = tk.Frame(self.window, bg=PANEL, width=312)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
         tk.Label(sidebar, text="Calibrar voz", bg=PANEL, fg=TEXT,
-                 font=(DISPLAY_FONT, 19)).pack(anchor="w", padx=20, pady=(22, 16))
-        tk.Label(sidebar, text="PERFILES", bg=PANEL, fg=MUTED,
-                 font=(MONO_FONT, 9, "bold")).pack(anchor="w", padx=20, pady=(0, 8))
+                 font=(DISPLAY_FONT, 19)).pack(anchor="w", padx=20, pady=(18, 6))
+        self.list_summary = tk.Label(sidebar, text="", bg=PANEL, fg=MUTED, font=("Segoe UI", 9))
+        self.list_summary.pack(anchor="w", padx=20, pady=(0, 12))
+        search_box = tk.Frame(sidebar, bg=SURFACE, highlightthickness=1,
+                              highlightbackground=BORDER, highlightcolor=SIGNAL)
+        search_box.pack(fill="x", padx=16, pady=(0, 8))
+        self.search = tk.Entry(
+            search_box, bg=SURFACE, fg=TEXT, insertbackground=SIGNAL, relief="flat",
+            bd=0, font=("Segoe UI", 10), highlightthickness=0,
+        )
+        self.search.pack(fill="x", padx=9, pady=7)
+        self.search.insert(0, "Buscar orden…")
+        self.search.configure(fg=MUTED)
+        self._search_placeholder = True
+        self.search.bind("<FocusIn>", self._search_focus)
+        self.search.bind("<FocusOut>", self._search_blur)
+        self.search.bind("<KeyRelease>", self._search_changed)
+        self.search.bind("<Escape>", lambda _event: self._clear_search())
+        self.pending_only = tk.BooleanVar(master=self.window, value=False)
+        tk.Checkbutton(
+            sidebar, text="Solo pendientes", variable=self.pending_only, command=self._populate,
+            bg=PANEL, fg=TEXT, selectcolor=SURFACE, activebackground=PANEL, activeforeground=TEXT,
+            font=("Segoe UI", 9), anchor="w", highlightthickness=0, bd=0,
+        ).pack(fill="x", padx=12, pady=(0, 8))
         style = editor_theme(self.window)
         style_caption(self.window)
         if "VoiceProfiles.field" not in style.element_names():
@@ -1393,7 +1579,7 @@ class VoiceCalibration:
             "children": [("Treeview.treearea", {"sticky": "nswe"})],
         })])
         style.configure("VoiceProfiles.Treeview", background=PANEL, fieldbackground=PANEL,
-                        foreground=TEXT, rowheight=38, font=("Segoe UI", 10), borderwidth=0,
+                        foreground=TEXT, rowheight=32, font=("Segoe UI", 10), borderwidth=0,
                         bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL)
         style.map("VoiceProfiles.Treeview", background=[("selected", SURFACE)],
                   foreground=[("selected", SIGNAL)])
@@ -1401,14 +1587,14 @@ class VoiceCalibration:
         self.profile_list = ttk.Treeview(
             profile_items, style="VoiceProfiles.Treeview", show="tree", selectmode="browse",
         )
-        self.profile_list.column("#0", width=205, minwidth=0)
+        self.profile_list.column("#0", width=286, minwidth=0)
+        self.profile_list.tag_configure("pending", foreground=MUTED)
         self.profile_list.bind("<<TreeviewSelect>>", self._select_profile)
+        self.profile_list.bind("<Return>", lambda _event: self._record_selected())
         self.add_button = self._button(sidebar, "+ Añadir orden", self._add_profile)
         self.add_button.pack(side="bottom", fill="x", padx=16, pady=18)
         if open_music is not None:
             self._button(sidebar, "Abrir YouTube Music", open_music).pack(side="bottom", fill="x", padx=16)
-        if install_music is not None:
-            self._button(sidebar, "Instalar en Opera", install_music).pack(side="bottom", fill="x", padx=16)
         profile_items.pack(fill="both", expand=True, padx=10)
         self.profile_scroll = ttk.Scrollbar(profile_items, style="Zero.Vertical.TScrollbar", command=self.profile_list.yview)
         self.profile_list.configure(yscrollcommand=self._scroll_profiles)
@@ -1429,13 +1615,13 @@ class VoiceCalibration:
         self.record_button.pack(side="left")
         self.test_button = self._button(actions, "Probar reconocimiento", self._test_selected)
         self.test_button.pack(side="left", padx=(8, 0))
-        self.more_button = tk.Menubutton(
+        self.more_button = tk.Button(
             actions, text="Más ▾", bg=SURFACE, fg=TEXT, activebackground=BORDER,
             activeforeground=TEXT, font=("Segoe UI", 10), relief="flat", padx=12, pady=8,
+            command=lambda: show_menu_dropdown(self.more_button, self.more_menu),
         )
         self.more_button.pack(side="left", padx=(8, 0))
         self.more_menu = tk.Menu(self.more_button, tearoff=False)
-        self.more_button.configure(menu=self.more_menu)
 
         feedback = tk.Frame(detail, bg=PANEL, padx=12, pady=4)
         feedback.pack(fill="x", pady=(10, 14))
@@ -1449,25 +1635,25 @@ class VoiceCalibration:
         chart_header.pack(fill="x", pady=(0, 8))
         tk.Label(chart_header, text="Muestras guardadas", bg=PANEL, fg=TEXT,
                  font=("Segoe UI", 11, "bold")).pack(side="left")
-        self.sample_picker = tk.Menubutton(
+        self.sample_picker = tk.Button(
             chart_header, bg=SURFACE, fg=TEXT, disabledforeground=MUTED,
             activebackground=BORDER, activeforeground=TEXT,
             font=("Segoe UI", 9), relief="flat", padx=10, pady=5,
+            command=lambda: show_menu_dropdown(self.sample_picker, self.sample_menu),
         )
         self.sample_picker.pack(side="right")
-        mode_picker = tk.Menubutton(chart_header, textvariable=self.chart_mode, bg=SURFACE, fg=TEXT,
-                                    activebackground=BORDER, activeforeground=TEXT, relief="flat",
-                                    font=("Segoe UI", 9), padx=10, pady=5)
+        mode_picker = tk.Button(chart_header, textvariable=self.chart_mode, bg=SURFACE, fg=TEXT,
+                                activebackground=BORDER, activeforeground=TEXT, relief="flat",
+                                font=("Segoe UI", 9), padx=10, pady=5,
+                                command=lambda: show_menu_dropdown(mode_picker, mode_menu, selected=self.chart_mode.get()))
         mode_menu = tk.Menu(mode_picker, tearoff=False)
         for mode in ("Mapa de calor", "Onda del perfil"):
             mode_menu.add_radiobutton(label=mode, variable=self.chart_mode, value=mode,
                                      command=lambda: self._set_sample(self.sample_index))
-        mode_picker.configure(menu=mode_menu)
         mode_picker.pack(side="right", padx=(0, 8))
         self.remove_sample_button = self._button(chart_header, "Eliminar toma…", self._delete_sample)
         self.remove_sample_button.pack(side="right", padx=(0, 8))
         self.sample_menu = tk.Menu(self.sample_picker, tearoff=False)
-        self.sample_picker.configure(menu=self.sample_menu)
         self.chart = tk.Canvas(preview, height=147, bg=BG, highlightthickness=0)
         self.chart.pack(fill="both", expand=True)
         self.chart.bind("<Configure>", lambda _event: self._draw_sample())
@@ -1479,7 +1665,8 @@ class VoiceCalibration:
         tk.Label(chart_axis, text="Fin", bg=PANEL, fg=MUTED).pack(side="right")
 
         self._reload_profiles()
-        self._show_profile(None)
+        self._show_profile(next(iter(self.profile_rows.values()), None))
+        self.profile_list.yview_moveto(0)
         self.window.lift()
         self.profile_list.focus_set()
 
@@ -1496,7 +1683,8 @@ class VoiceCalibration:
     @staticmethod
     def _profile_name(command):
         from core.voice_intent import (
-            DISCORD_CALL, NEXT_OPERA_TRACK, OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, PAUSE_OPERA_TRACK, PLAY_OPERA_MUSIC,
+            DISCORD_CALL, DISCORD_MUSIC_PROMPT, MUSIC_MORE, MUSIC_OPTIONS, NEXT_OPERA_TRACK,
+            OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, PAUSE_OPERA_TRACK, PLAY_OPERA_MUSIC,
             PREVIOUS_OPERA_TRACK, RESUME_OPERA_TRACK, SHOW_OPERA_TRACK, SHUTDOWN_CANCEL, SHUTDOWN_CONFIRM,
             STOP_DISCORD_SHARE, WINDOWS_SHUTDOWN, display_name,
         )
@@ -1513,12 +1701,18 @@ class VoiceCalibration:
             return "Abrir Netflix · Messi"
         if command == PLAY_OPERA_MUSIC:
             return "Pon música"
+        if command == DISCORD_MUSIC_PROMPT:
+            return "Pon en Discord la canción"
+        if command in MUSIC_OPTIONS:
+            return f"Opción {MUSIC_OPTIONS.index(command) + 1}"
+        if command == MUSIC_MORE:
+            return "Siguiente (más resultados)"
         music_names = {
             PAUSE_OPERA_TRACK: "Pausa la música",
             RESUME_OPERA_TRACK: "Reproduce la música",
             NEXT_OPERA_TRACK: "Siguiente canción",
             PREVIOUS_OPERA_TRACK: "Canción anterior",
-            SHOW_OPERA_TRACK: "Abre reproductor de música",
+            SHOW_OPERA_TRACK: "Abre reproductor de música (maximizado)",
         }
         if command in music_names:
             return music_names[command]
@@ -1544,19 +1738,23 @@ class VoiceCalibration:
     def _profile_group(command):
         from core.voice_intent import (
             AUDIO_OUTPUT_COMMANDS, NOW_PLAYING, DISCORD_CALL, DISCORD_CALL_CONTROLS,
-            DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE,
-            DISCORD_LEGACY_MIC, OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, OPERA_TRACK_ACTIONS, PLAY_EXPLOSION, PLAY_OPERA_MUSIC,
-            SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
+            DISCORD_MUSIC_PROMPT, DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE,
+            DISCORD_LEGACY_MIC, MUSIC_MORE, MUSIC_OPTIONS, OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, OPERA_TRACK_ACTIONS, PLAY_EXPLOSION, PLAY_OPERA_MUSIC,
+            TOGGLE_PRESENCE, SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
         )
 
         if command in WAKE_PROFILE_LABELS:
             return ("Zero", "Oye Zero")
+        if command == TOGGLE_PRESENCE:
+            return ("Zero", "Presencia")
         if command in DISCORD_STOP_SHARE_PHRASES:
             return ("Discord", "Detener directo")
         if command in DISCORD_CALL_CONTROLS:
             return ("Discord",) if DISCORD_CALL_CONTROLS[command] == "leave" else ("Discord", "Micrófono")
         if command in DISCORD_LEGACY_MIC:
             return ("Discord", "Micrófono")
+        if command == DISCORD_MUSIC_PROMPT:
+            return ("Discord", "Música")
         if command in WINDOWS_DEVICE_COMMANDS:
             device, _ = WINDOWS_DEVICE_COMMANDS[command]
             return ("Windows", "Webcam externa" if device == "camera" else "Micrófono")
@@ -1572,10 +1770,14 @@ class VoiceCalibration:
             return ("Discord",)
         if command in {"chat", "configuracion", OPEN_ZERO_LOG, "cerrar", PLAY_EXPLOSION, "que hora es", "que dia es hoy"}:
             return ("Zero",)
-        if command in {PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI}:
+        if command == OPEN_NETFLIX_MESSI:
             return ("Opera",)
-        if command in OPERA_TRACK_ACTIONS:
-            return ("Opera", "YouTube Music")
+        if command in OPERA_TRACK_ACTIONS or command == PLAY_OPERA_MUSIC:
+            return ("Música", "YouTube Music")
+        if command in MUSIC_OPTIONS:
+            return ("Música", "Elegir canción")
+        if command == MUSIC_MORE:
+            return ("Música", "Elegir canción")
         followups = {
             "abre una herramienta": "Herramientas",
             "abre un sitio": "Sitios web",
@@ -1599,9 +1801,10 @@ class VoiceCalibration:
         from core.voice_acoustic import load_profiles
         from core.voice_intent import (
             AI_EXPLAIN_WINDOW, AI_MODE_OFF, AI_MODE_ON, AUDIO_OUTPUT_COMMANDS, NOW_PLAYING,
-            CLOSE_POPUP, DISCORD_CALL, DISCORD_CALL_CONTROLS, DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, STOP_DISCORD_SHARE,
-            OPEN_NETFLIX_MESSI, OPERA_TRACK_ACTIONS, PLAY_EXPLOSION, PLAY_OPERA_MUSIC, SHUTDOWN_ANSWERS,
-            WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
+            CLOSE_POPUP, DISCORD_CALL, DISCORD_CALL_CONTROLS, DISCORD_MUSIC_PROMPT,
+            DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, STOP_DISCORD_SHARE,
+            MUSIC_MORE, MUSIC_OPTIONS, OPEN_NETFLIX_MESSI, OPERA_TRACK_ACTIONS, PLAY_EXPLOSION, PLAY_OPERA_MUSIC, SHUTDOWN_ANSWERS,
+            TOGGLE_PRESENCE, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
         )
         from core.voice_profile import load_profile
 
@@ -1610,21 +1813,91 @@ class VoiceCalibration:
         stop_profiles = DISCORD_STOP_SHARE_PHRASES - {STOP_DISCORD_SHARE}
         choices = (self.profiles.keys() | self.pending_profiles | stop_profiles
                    | WAKE_PROFILE_LABELS.keys() | {CLOSE_POPUP, PLAY_EXPLOSION})
-        choices.update({PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI})
+        choices.update({PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI, DISCORD_MUSIC_PROMPT})
         choices.update(OPERA_TRACK_ACTIONS)
+        choices.update(MUSIC_OPTIONS)
+        choices.add(MUSIC_MORE)
         choices.update(DISCORD_CALL_CONTROLS)
         choices.update(WINDOWS_DEVICE_COMMANDS)
+        choices.add(TOGGLE_PRESENCE)
         choices.update(AUDIO_OUTPUT_COMMANDS)
         choices.add(NOW_PLAYING)
         choices.update({AI_MODE_ON, AI_MODE_OFF, AI_EXPLAIN_WINDOW})
         choices.update(SHUTDOWN_ANSWERS | {WINDOWS_SHUTDOWN})
         choices.update(FOLLOWUP_CHOICES[DISCORD_CALL][1].values())
-        if set(self.profile_rows.values()) == choices:
+        commands = tuple(choices)
+        if set(self.all_commands) == choices and self.profile_rows:
+            self._populate(keep_view=True)
             return
+        self.all_commands = commands
+        self._populate(keep_view=True)
+
+    def _search_focus(self, _event=None):
+        if self._search_placeholder:
+            self.search.delete(0, "end")
+            self.search.configure(fg=TEXT)
+            self._search_placeholder = False
+
+    def _search_blur(self, _event=None):
+        if not self.search.get().strip():
+            self.search.delete(0, "end")
+            self.search.insert(0, "Buscar orden…")
+            self.search.configure(fg=MUTED)
+            self._search_placeholder = True
+
+    def _search_changed(self, _event=None):
+        if getattr(self, "_search_job", None) is not None:
+            self.window.after_cancel(self._search_job)
+        self._search_job = self.window.after(140, self._populate)
+
+    def _search_text(self):
+        return "" if self._search_placeholder else self.search.get().strip()
+
+    def _clear_search(self):
+        self.search.delete(0, "end")
+        self._search_placeholder = False
+        self._search_blur()
+        self._populate()
+        self.profile_list.focus_set()
+        return "break"
+
+    def _sample_state(self, command):
+        """(muestras guardadas, mínimo necesario) de una orden o perfil de activación."""
+        from core.voice_acoustic import REQUIRED_SAMPLES
+
+        if command in WAKE_PROFILE_LABELS:
+            samples = self.wake_samples.get(command)
+            return (0 if samples is None else len(samples)), minimum_wake_samples(command)
+        samples = self.profiles.get(command)
+        return (0 if samples is None else len(samples["bands"])), REQUIRED_SAMPLES
+
+    def _visible_commands(self):
+        from core.voice_intent import normalize
+
+        query = normalize(self._search_text())
+        only_pending = self.pending_only.get()
+        visible = []
+        for command in self.all_commands:
+            if query and query not in normalize(
+                f"{self._profile_name(command)} {command} {' '.join(self._profile_group(command))}"
+            ):
+                continue
+            if only_pending and self._sample_state(command)[0] >= self._sample_state(command)[1]:
+                continue
+            visible.append(command)
+        return visible
+
+    def _populate(self, *, keep_view=False):
+        self._search_job = None
+        if not self.window.winfo_exists():
+            return
+        position = self.profile_list.yview()[0]
         self.profile_list.delete(*self.profile_list.get_children())
         self.profile_rows.clear()
+        visible = self._visible_commands()
         branches = {(): ""}
-        for command in sorted(choices, key=lambda item: (self._profile_group(item), self._profile_name(item).casefold())):
+        for command in sorted(visible, key=lambda item: (
+                self._profile_group(item), self._profile_name(item).casefold())):
             path = self._profile_group(command)
             for depth in range(1, len(path) + 1):
                 branch = path[:depth]
@@ -1632,8 +1905,21 @@ class VoiceCalibration:
                     branches[branch] = self.profile_list.insert(
                         branches[branch[:-1]], "end", text=branch[-1], open=True,
                     )
-            row = self.profile_list.insert(branches[path], "end", text=self._profile_name(command))
+            count, minimum = self._sample_state(command)
+            marker = "✓" if count >= minimum else "·"
+            row = self.profile_list.insert(
+                branches[path], "end", text=f"{marker} {self._profile_name(command)}",
+                tags=() if count >= minimum else ("pending",),
+            )
             self.profile_rows[row] = command
+        pending = sum(1 for command in self.all_commands
+                      if self._sample_state(command)[0] < self._sample_state(command)[1])
+        self.list_summary.configure(text=f"{len(visible)} de {len(self.all_commands)} órdenes · "
+                                         f"{pending} pendientes de calibrar")
+        target = self._row_for(self.selected)
+        if target is not None:
+            self.profile_list.selection_set(target)
+        self.profile_list.yview_moveto(position if keep_view else 0)
 
     def _scroll_profiles(self, start, end):
         self.profile_scroll.set(start, end)
@@ -1650,8 +1936,9 @@ class VoiceCalibration:
         if selected == self.selected:
             return
         if self.busy:
-            row = next(row for row, value in self.profile_rows.items() if value == self.selected)
-            self.profile_list.selection_set(row)
+            row = self._row_for(self.selected)
+            if row is not None:
+                self.profile_list.selection_set(row)
         else:
             self._show_profile(selected)
 
@@ -1662,12 +1949,24 @@ class VoiceCalibration:
         self._reload_profiles()
         self._show_profile(command)
 
+    def _row_for(self, command):
+        return next((row for row, value in self.profile_rows.items() if value == command), None)
+
     def _show_profile(self, command):
+        row = self._row_for(command)
+        if row is None:
+            # El filtro de búsqueda o «Solo pendientes» ocultaba esta orden.
+            self.search.delete(0, "end")
+            self._search_placeholder = False
+            self._search_blur()
+            self.pending_only.set(False)
+            self._populate()
+            row = self._row_for(command)
         self.selected = command
-        row = next(row for row, value in self.profile_rows.items() if value == command)
-        self.profile_list.selection_set(row)
-        self.profile_list.focus(row)
-        self.profile_list.see(row)
+        if row is not None:
+            self.profile_list.selection_set(row)
+            self.profile_list.focus(row)
+            self.profile_list.see(row)
         self.title.configure(text=self._profile_name(command))
         self.profile_kind.configure(text="ACTIVACIÓN · OYE ZERO" if command in WAKE_PROFILE_LABELS else "ORDEN ACÚSTICA")
         self.status.configure(
@@ -1679,7 +1978,9 @@ class VoiceCalibration:
 
     def _refresh(self):
         from core.voice_acoustic import REQUIRED_SAMPLES
-        from core.voice_intent import DISCORD_CALL, DISCORD_STOP_SHARE_PHRASES, SHUTDOWN_ANSWERS, WINDOWS_SHUTDOWN
+        from core.voice_intent import (
+            DISCORD_CALL, DISCORD_MUSIC_PROMPT, DISCORD_STOP_SHARE_PHRASES, SHUTDOWN_ANSWERS, WINDOWS_SHUTDOWN,
+        )
         from core.wake_word import LISTENER_STATUS
 
         selected = self.selected
@@ -1703,6 +2004,8 @@ class VoiceCalibration:
             hint = f"Graba «{selected}» para detener el directo."
         elif selected.startswith(f"{DISCORD_CALL} en "):
             hint = f"Graba «{selected.split()[-1].title()}» para elegir este canal."
+        elif selected == DISCORD_MUSIC_PROMPT:
+            hint = "Graba «Pon en Discord la canción», sin título. Al usar la orden, Zero te preguntará qué canción poner."
         elif selected in SHUTDOWN_ANSWERS:
             hint = f"Graba solo «{self._profile_name(selected)}». Se usa al confirmar el apagado."
         elif selected == WINDOWS_SHUTDOWN:
@@ -1822,6 +2125,7 @@ class VoiceCalibration:
 
         dialog = tk.Toplevel(self.window)
         dialog.title("Zero · Añadir orden")
+        apply_panel_opacity(dialog)
         style_caption(dialog)
         dialog.transient(self.window)
         dialog.configure(bg=PANEL)
@@ -1836,6 +2140,7 @@ class VoiceCalibration:
         group = ttk.Combobox(content, state="readonly", style="Zero.TCombobox",
                              values=("Todas las órdenes", *groups))
         group.current(0)
+        apply_dropdown_opacity(group)
         group.pack(fill="x", pady=(2, 8))
         query = tk.StringVar(master=dialog)
         entry = tk.Entry(content, textvariable=query, bg=SURFACE, fg=TEXT, insertbackground=TEXT,
@@ -2022,6 +2327,7 @@ class DiscordTASEditor:
 
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Editor TAS de Discord")
+        apply_panel_opacity(self.window)
         self.window.geometry("+48+120")
         self.window.resizable(False, False)
         self.window.attributes("-topmost", True)
@@ -2215,10 +2521,12 @@ def ensure_server() -> str | None:
 
 
 class ZeroChat:
-    def __init__(self, root: tk.Tk, background: bool = False) -> None:
+    def __init__(self, root: tk.Tk, background: bool = False, *, voice_enabled=True) -> None:
         from core.on_demand_ai import OnDemandAI
+        from core.tas_hotkeys import TASHotkeys
 
         self.root = root
+        self.voice_enabled = voice_enabled and os.name == "nt"
         self.events: queue.Queue = queue.Queue()
         self.busy = False
         self.task_id = None
@@ -2237,6 +2545,14 @@ class ZeroChat:
         self._ai_generation = 0
         self._ai_exchanges = []
         self._fortnite_busy = False
+        self._music_generation = 0
+        self._music_picker = None
+        self._music_results = ()
+        self._music_rows = {}
+        self._music_covers = {}
+        self._music_page = 0
+        self._music_listen_until = 0.0
+        self._music_hud_job = None
         self._ai_cancel = None
         self._ai_preview_time = 0.0
         self._shutdown_confirmation_until = 0.0
@@ -2251,6 +2567,11 @@ class ZeroChat:
             lambda: self.voice_level if self.voice_session.is_set() else 0.0,
         )
         self._install_hotkey()
+        self._tas_hotkey_run = None
+        self._tas_hotkeys = TASHotkeys(lambda key, token: self.events.put(("tas_hotkey", key, token)))
+        self._restore_tas_hotkeys()
+        if self.voice_enabled:
+            self._restore_push_to_talk()
         self.root.after(40, self._drain)
 
         if not background:
@@ -2258,6 +2579,8 @@ class ZeroChat:
 
     # ------------------------------------------------------------------ UI ---
     def _build(self) -> None:
+        self._chat_opacity = window_opacity()
+        self.root.attributes("-alpha", self._chat_opacity)
         self.root.overrideredirect(os.getenv("ZERO_WINDOWED") != "1")
         self.root.attributes("-topmost", True)
         self.root.configure(bg=BG)
@@ -2313,6 +2636,8 @@ class ZeroChat:
         self.options_menu.add_command(label="Configuración…", command=self._show_settings)
         self.options_menu.add_command(label="Secuencias TAS…", command=self._show_tas_editor)
         self.options_menu.add_command(label="TAS de Discord…", command=self._show_discord_tas_editor)
+        self.options_menu.add_command(label="Abrir navegador de Zero…", command=self._show_browser)
+        self.options_menu.add_command(label="Cerrar navegador de Zero", command=self._close_browser)
         self.options_menu.add_separator()
         self.options_menu.add_command(label="Salir de Zero", command=self.root.destroy)
 
@@ -2449,7 +2774,7 @@ class ZeroChat:
         self._root_anim()
         self._root_pose = None
         self._root_closing = False
-        self.root.attributes("-alpha", 1.0)
+        self.root.attributes("-alpha", self._chat_opacity)
         self.drag_offset = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y())
 
     def _on_drag(self, event) -> None:
@@ -2465,9 +2790,7 @@ class ZeroChat:
     def _show_options(self):
         self.options_menu.entryconfigure(0, state="normal" if self.connected and not self.busy else "disabled")
         self.options_menu.entryconfigure(1, state="normal" if self.connected and not self.busy else "disabled")
-        x = self.options_button.winfo_rootx()
-        y = self.options_button.winfo_rooty() + self.options_button.winfo_height()
-        self.options_menu.tk_popup(x, y)
+        show_menu_dropdown(self.options_button, self.options_menu)
 
     # ------------------------------------------------------------- backend ---
     def _start_backend(self) -> None:
@@ -2537,11 +2860,11 @@ class ZeroChat:
             current_x = start_x + (x - start_x) * progress
             current_alpha = start_alpha + (alpha - start_alpha) * progress
             self._root_pose = current_x, current_alpha
-            draw_window(current_x, y, current_alpha)
+            draw_window(current_x, y, current_alpha * self._chat_opacity)
 
         def finish():
             self.root.geometry(f"+{x}+{y}")
-            self.root.attributes("-alpha", alpha)
+            self.root.attributes("-alpha", alpha * self._chat_opacity)
             self._root_pose = None
             if on_done is not None:
                 on_done()
@@ -2555,10 +2878,61 @@ class ZeroChat:
         if editor is not None and editor.window.winfo_exists():
             editor.window.lift()
             return
-        self._tas_editor = TASEditor(self.root, self._execute_tas_from_editor, self._show_voice_calibration)
+        self._tas_editor = TASEditor(
+            self.root, self._execute_saved_tas, self._show_voice_calibration, self._tas_hotkeys,
+        )
+
+    def _restore_tas_hotkeys(self):
+        from core.tas_sequences import load_sequences
+
+        try:
+            sequences = load_sequences()
+        except ValueError as exc:
+            log(str(exc))
+            return
+        for key, sequence in sequences.items():
+            if hotkey := sequence.get("hotkey"):
+                try:
+                    with self._tas_hotkeys.change(key, hotkey):
+                        pass
+                except ValueError as exc:
+                    log(f"Atajo TAS de {sequence['name']}: {exc}")
+
+    def _run_tas_hotkey(self, key, token):
+        from core.tas_sequences import find_sequence, sequence_command
+
+        editor = getattr(self, "_tas_editor", None)
+        if self._tas_hotkey_run is not None or self.busy or (editor is not None and editor.pending):
+            return
+        try:
+            _, sequence = find_sequence(key)
+        except ValueError as exc:
+            self._append(str(exc), "error")
+            sound("error")
+            return
+        if not sequence or not self._tas_hotkeys.matches(key, token, sequence.get("hotkey")):
+            return
+
+        run = self._tas_hotkey_run = object()
+        self._tas_hotkey_waiting = False
+        self._close_voice_session()
+        self.voice_popup.suspend()
+        self._append(f"{sequence['hotkey']} · {sequence['name']}", "system")
+
+        def execute():
+            try:
+                message = self._execute_saved_tas(
+                    sequence_command(key), lambda phase: self.events.put(("tas_hotkey_progress", run, phase)),
+                )
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                self.events.put(("tas_hotkey_done", str(exc), True))
+            else:
+                self.events.put(("tas_hotkey_done", message, False))
+
+        threading.Thread(target=execute, name="zero-tas-shortcut", daemon=True).start()
 
     @staticmethod
-    def _execute_tas_from_editor(command, progress=None):
+    def _execute_saved_tas(command, progress=None):
         if not server_up() and (error := ensure_server()):
             raise RuntimeError(error)
         task_id = uuid.uuid4().hex
@@ -2596,8 +2970,40 @@ class ZeroChat:
         if settings is None or not settings.window.winfo_exists():
             settings = self._settings_window = SettingsWindow(
                 self.root, self._show_tas_editor, self.voice_popup.set_style, self._show_voice_calibration,
+                self._apply_window_opacity,
+                on_push_to_talk=self._save_push_to_talk if self.voice_enabled else None,
             )
         settings.show_voice_action(command)
+
+    def _restore_push_to_talk(self):
+        from core.tas_hotkeys import PUSH_TO_TALK_ID, normalize_hotkey
+        from core.voice_settings import read_settings
+
+        try:
+            hotkey = normalize_hotkey(read_settings()["push_to_talk"], push_to_talk=True)
+            if hotkey:
+                with self._tas_hotkeys.change(PUSH_TO_TALK_ID, hotkey):
+                    pass
+        except ValueError as exc:
+            log(f"Pulsar para hablar: {exc}")
+
+    def _save_push_to_talk(self, value):
+        from core.tas_hotkeys import PUSH_TO_TALK_ID, normalize_hotkey
+        from core.voice_settings import read_settings, save_settings
+
+        hotkey = normalize_hotkey(value, push_to_talk=True)
+        with self._tas_hotkeys.change(PUSH_TO_TALK_ID, hotkey):
+            save_settings({**read_settings(), "push_to_talk": hotkey})
+        return hotkey
+
+    def _apply_window_opacity(self):
+        from core.editor_style import refresh_window_opacity
+
+        self._chat_opacity = window_opacity()
+        multiplier = self._root_pose[1] if self._root_pose is not None else 1.0
+        self.root.attributes("-alpha", multiplier * self._chat_opacity)
+        self.voice_popup.refresh_opacity()
+        refresh_window_opacity(self.root)
 
     def _show_voice_calibration(self, command=None):
         from core.voice_intent import SHOW_OPERA_TRACK
@@ -2606,7 +3012,6 @@ class ZeroChat:
         if calibration is None or not calibration.window.winfo_exists():
             calibration = self._voice_calibration = VoiceCalibration(
                 self.root, open_music=lambda: self._run_opera_action(SHOW_OPERA_TRACK),
-                install_music=self._install_music_extension,
             )
         if command:
             calibration.open_command(command)
@@ -2620,36 +3025,12 @@ class ZeroChat:
             return
         self._log_viewer = LogViewer(self.root)
 
-    def _install_music_extension(self):
-        from tkinter import messagebox
-
-        from core.opera_music import install_extension
-
-        calibration = getattr(self, "_voice_calibration", None)
-        parent = (calibration.window if calibration is not None and calibration.window.winfo_exists()
-                  else self.root)
-        try:
-            folder = install_extension()
-        except OSError as exc:
-            log(f"Extensión de YouTube Music: {exc}")
-            messagebox.showerror("Zero · YouTube Music", f"No pude preparar la extensión:\n{exc}", parent=parent)
-            return
-        messagebox.showinfo(
-            "Zero · YouTube Music",
-            "Abrí la carpeta de la extensión.\n\n"
-            "1. En Opera, entra a opera://extensions.\n"
-            "2. Activa «Modo de desarrollador» y pulsa «Cargar descomprimida».\n"
-            "3. Elige esta carpeta:\n"
-            f"{folder}\n"
-            "4. Vuelve a pedir la canción. Solo hace falta una vez.",
-            parent=parent,
-        )
-
     def _show_health(self):
         from core.wake_word import LISTENER_STATUS
 
         window = tk.Toplevel(self.root)
         window.title("Zero · Estado")
+        apply_panel_opacity(window)
         window.configure(bg=PANEL)
         window.geometry("480x300")
         panel = tk.Frame(window, bg=PANEL, padx=20, pady=18)
@@ -2703,7 +3084,7 @@ class ZeroChat:
             start_x, alpha = (x + CHAT_ENTER_OFFSET, 0.10) if self._motion else (x, 1.0)
             self._root_pose = start_x, alpha
             self.root.geometry(f"+{start_x}+{y}")
-            self.root.attributes("-alpha", alpha)
+            self.root.attributes("-alpha", alpha * self._chat_opacity)
             self.root.deiconify()
             self.root.lift()
             self.entry.focus_force()
@@ -2817,6 +3198,7 @@ class ZeroChat:
     def _feedback_dialog(self, feedback):
         window = tk.Toplevel(self.root)
         window.title("Feedback de la tarea")
+        apply_panel_opacity(window)
         window.transient(self.root)
         window.configure(bg=PANEL)
         panel = tk.Frame(window, bg=PANEL, padx=16, pady=16)
@@ -2889,8 +3271,10 @@ class ZeroChat:
 
         from core.voice_intent import (
             AI_EXPLAIN_WINDOW, AI_MODE_OFF, AI_MODE_ON, ai_command,
-            DISCORD_CALL_CONTROLS, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE, STOP_DISCORD_SHARE,
-            SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, discord_call_command, followup_answer,
+            CLOSE_PHRASES, DISCORD_CALL_CONTROLS, DISCORD_MUSIC_PROMPT, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE, STOP_DISCORD_SHARE,
+            OPERA_TRACK_ACTIONS, PLAY_DISCORD_TRACK, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK, MUSIC_MORE,
+            music_choice, requested_discord_track, requested_track,
+            TOGGLE_PRESENCE, SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, discord_call_command, followup_answer,
             local_answer, normalize, resolve_command,
         )
 
@@ -2909,17 +3293,58 @@ class ZeroChat:
             else:
                 self._set_ai_mode(ai_action == AI_MODE_ON)
             return
+        command = resolve_command(message, exact_only=True)
+        if command == TOGGLE_PRESENCE:
+            self.entry.delete("1.0", "end")
+            self._append(message, "user")
+            self._run_presence_mode()
+            return
+        if getattr(self, "_music_picker", None) is not None:
+            plain = normalize(message).strip(" .")
+            if plain == MUSIC_MORE:
+                self.entry.delete("1.0", "end")
+                self._append(message, "user")
+                self._music_next_page(voice=False)
+                return
+            if plain in CLOSE_PHRASES:
+                self.entry.delete("1.0", "end")
+                self._append(message, "user")
+                self._close_music_picker()
+                return
+        if (choice := music_choice(message)) is not None:
+            self.entry.delete("1.0", "end")
+            self._append(message, "user")
+            self._choose_music(choice)
+            return
+        if title := requested_discord_track(message):
+            music_command = PLAY_DISCORD_TRACK + title
+        elif command in OPERA_TRACK_ACTIONS or command == PLAY_OPERA_MUSIC:
+            music_command = command
+        elif title := requested_track(message):
+            music_command = PLAY_OPERA_TRACK + title
+        else:
+            music_command = None
+        if music_command:
+            self.entry.delete("1.0", "end")
+            self._append(message, "user")
+            self._run_opera_action(music_command)
+            return
+        if command == DISCORD_MUSIC_PROMPT:
+            self.entry.delete("1.0", "end")
+            self._append(message, "user")
+            self._append("Escribe «Pon en Discord la canción» seguido del título.", "system")
+            return
         if self.ai_mode and not self.text_prompt:
             from core.fast_actions import looks_like_action
 
-            if not resolve_command(message, exact_only=True) and not looks_like_action(message):
+            if not command and not looks_like_action(message):
                 self.entry.delete("1.0", "end")
                 self._ask_ai(message)
                 return
         if not self.connected:
             return
         self.entry.delete("1.0", "end")
-        share_command = resolve_command(message, exact_only=True)
+        share_command = command
         if share_command == WINDOWS_SHUTDOWN or share_command in SHUTDOWN_ANSWERS:
             self._append(message, "user")
             self._append("Para apagar la PC, activa Zero por voz y responde a su confirmación.", "system")
@@ -3067,6 +3492,15 @@ class ZeroChat:
             self.voice_popup.update("En curso", "Zero ya está atendiendo una orden.", ACCENT)
             sound("ack")
 
+    def _on_push_to_talk(self, waiting):
+        self.accept_voice_command = True
+        if self._ai_hud_pending or waiting:
+            return
+        self.voice_prompt = None
+        self._shutdown_confirmation_until = 0.0
+        self.voice_popup.show()
+        self.voice_popup.update("Escuchando", "Di una orden entrenada y suelta la tecla.", BLUE, mode="listen")
+
     def _close_voice_session(self):
         self.voice_session.clear()
         self.voice_prompt = None
@@ -3129,6 +3563,18 @@ class ZeroChat:
             log(f"Dispositivo de Windows [{status}]: {message}")
             self.events.put(("discord_share", message, "Windows", status))
 
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_presence_mode(self):
+        from core.presence_mode import toggle_presence
+
+        def worker():
+            message, status = toggle_presence()
+            log(f"Presencia [{status}]: {message}")
+            self.events.put(("presence_mode", message, label, status))
+
+        label = "Modo desconectado"
+        self.voice_popup.hide()
         threading.Thread(target=worker, daemon=True).start()
 
     def _open_screen_share(self, *, stop=False, call_action=None):
@@ -3288,35 +3734,27 @@ class ZeroChat:
         return True
 
     def _run_opera_action(self, command):
-        from core.voice_intent import OPERA_TRACK_ACTIONS, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK
+        from core.voice_intent import OPERA_TRACK_ACTIONS, PLAY_DISCORD_TRACK, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK
+
+        for prefix, destination in ((PLAY_DISCORD_TRACK, "discord"), (PLAY_OPERA_TRACK, "opera")):
+            if command.startswith(prefix):
+                queries = tuple(part.strip() for part in command.removeprefix(prefix).split("|") if part.strip())
+                if queries:
+                    self._search_music(queries, destination)
+                return
+        if command in OPERA_TRACK_ACTIONS or command == PLAY_OPERA_MUSIC:
+            self._run_browser(OPERA_TRACK_ACTIONS.get(command, "music"))
+            return
         from core.opera_routine import run_opera_command
 
-        title = command.removeprefix(PLAY_OPERA_TRACK) if command.startswith(PLAY_OPERA_TRACK) else None
-        titles = [part.strip() for part in title.split("|") if part.strip()] if title else None
-        action = OPERA_TRACK_ACTIONS.get(command)
-        label = "YouTube Music" if title or action or command == PLAY_OPERA_MUSIC else "Netflix"
+        label = "Netflix"
         self.voice_popup.hide()
 
         def worker():
             try:
-                if title or action:
-                    from core.opera_music import music_bridge
-
-                    if titles:
-                        message, status = music_bridge.play(titles)
-                    elif action == "show":
-                        message, status = music_bridge.show()
-                        if status == "error":
-                            from tools.apps import open_in_opera
-
-                            open_in_opera("https://music.youtube.com/")
-                            message = ("Abrí YouTube Music en tu ventana de Opera. Para controlarlo "
-                                       "por voz, instala la extensión desde Calibrar voz → Instalar en Opera.")
-                            status = "verified"
-                    else:
-                        message, status = music_bridge.control(action)
-                else:
-                    message, status = run_opera_command(command)
+                message, status = run_opera_command(command)
+            except RuntimeError as exc:
+                message, status = str(exc), "error"
             except Exception as exc:
                 log(f"Opera [{label}]: {exc}")
                 message, status = "No pude usar el control de Opera. Revisa la ventana del navegador.", "error"
@@ -3324,6 +3762,171 @@ class ZeroChat:
             self.events.put(("opera_action", message, label, status))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _show_browser(self):
+        self._run_browser("show")
+
+    def _close_browser(self):
+        self._run_browser("close")
+
+    def _run_browser(self, action):
+        from core.zero_browser import zero_browser
+
+        self.voice_popup.hide()
+
+        def worker():
+            try:
+                if action == "close":
+                    result = ("Cerré el navegador de Zero." if zero_browser.close()
+                              else "El navegador de Zero ya estaba cerrado."), "sent"
+                else:
+                    result = zero_browser.request(action)
+            except (OSError, RuntimeError) as exc:
+                log(f"Navegador de Zero: {exc}")
+                result = "No pude completar la orden en el navegador de Zero.", "error"
+            message, status = result
+            if action != "show" or status == "error":
+                self.events.put(("opera_action", message, "Navegador de Zero", status))
+
+        threading.Thread(target=worker, daemon=True, name="zero-browser-action").start()
+
+    def _dismiss_music(self):
+        self._music_generation += 1
+        self._music_results = ()
+        self._music_listen_until = 0.0
+        self._music_rows = {}
+        self._music_covers = {}
+        self._music_page = 0
+        if self._music_hud_job is not None:
+            self.root.after_cancel(self._music_hud_job)
+            self._music_hud_job = None
+        if self._music_picker is not None:
+            self._music_picker.destroy()
+            self._music_picker = None
+
+    def _close_music_picker(self):
+        self._dismiss_music()
+        self.voice_popup.hide()
+
+    def _music_page_rows(self):
+        start = getattr(self, "_music_page", 0) * MUSIC_PAGE_SIZE
+        return self._music_results[start:start + MUSIC_PAGE_SIZE], start
+
+    def _music_page_count(self):
+        return max(1, -(-len(self._music_results) // MUSIC_PAGE_SIZE))
+
+    def _show_music_page(self):
+        songs, _ = self._music_page_rows()
+        pages = self._music_page_count()
+        self._music_picker.show_page(songs, page=self._music_page, pages=pages)
+        self._music_rows = self._music_picker.rows
+        self._apply_music_covers()
+        self._music_picker.lift()
+        self.voice_popup.window.lift()
+
+    def _apply_music_covers(self):
+        from PIL import ImageTk
+
+        for video_id, row in self._music_rows.items():
+            cover = self._music_covers.get(video_id)
+            if cover is not None:
+                row.image = ImageTk.PhotoImage(cover, master=row)
+                row.configure(image=row.image)
+
+    def _music_next_page(self, *, voice=True):
+        """Pasa a la siguiente página y reinicia los 30 s de dictado."""
+        if self._music_picker is None or not self._music_results:
+            return
+        self._music_page = (self._music_page + 1) % self._music_page_count()
+        self._show_music_page()
+        pages = self._music_page_count()
+        message = "Di «opción uno», «opción dos»… o «cerrar»."
+        if pages > 1:
+            message = f"Página {self._music_page + 1} de {pages} · {message}"
+        self._show_music_hud(message, YELLOW)
+        self._music_listen_until = time.monotonic() + 30
+        if voice:
+            sound("ack")
+
+    def _show_music_hud(self, message, color):
+        if self._music_hud_job is not None:
+            self.root.after_cancel(self._music_hud_job)
+            self._music_hud_job = None
+        self.voice_popup.show()
+        self.voice_popup.update("Elige una canción", message, color, mode="question")
+        self._music_hud_job = self.root.after(30000, self._music_hud_idle)
+        self.voice_popup.window.lift()
+
+    def _music_hud_idle(self):
+        self._music_hud_job = None
+        if self._music_picker is not None:
+            self._close_music_picker()
+
+    def _search_music(self, queries, destination):
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from core.music_search import fetch_cover, find_songs
+
+        self._dismiss_music()
+        generation = self._music_generation
+        self.voice_popup.suspend()
+        self._close_voice_session()
+
+        def worker():
+            try:
+                results = find_songs(queries, limit=MUSIC_SEARCH_LIMIT)
+            except Exception as exc:
+                log(f"Búsqueda de YouTube Music: {exc}")
+                results = ()
+            self.events.put(("music_results", generation, queries[0], destination, results))
+            if results:
+                with ThreadPoolExecutor(max_workers=4) as covers:
+                    jobs = {covers.submit(fetch_cover, song.cover_url): song.video_id for song in results if song.cover_url}
+                    for job in as_completed(jobs):
+                        if generation != self._music_generation:
+                            break
+                        if cover := job.result():
+                            self.events.put(("music_cover", generation, jobs[job], cover))
+
+        threading.Thread(target=worker, daemon=True, name="zero-music-search").start()
+
+    def _listening_for_music(self):
+        songs, _ = self._music_page_rows()
+        if songs and time.monotonic() < self._music_listen_until:
+            return self._music_generation, len(songs)
+        return None
+
+    def _choose_music(self, number):
+        songs, start = self._music_page_rows()
+        if not 1 <= number <= len(songs):
+            self._voice_feedback("Canciones", "Elige un número del panel de canciones.", ACCENT)
+            return
+        song = songs[number - 1]
+        destination = self._music_destination
+        self._dismiss_music()
+        self._close_voice_session()
+        self.voice_popup.suspend()
+        label = "Discord · #general" if destination == "discord" else "YouTube Music"
+
+        def worker():
+            try:
+                if destination == "discord":
+                    from core.discord_music import send_song
+
+                    result = send_song(song, focus_observed=lambda duration, restored: log(
+                        f"Discord · foco: {duration:.2f} s · restaurado={restored}",
+                    ))
+                else:
+                    from core.zero_browser import zero_browser
+
+                    result = zero_browser.request("play", song)
+                message, status = result
+            except Exception as exc:
+                log(f"Canción [{label}]: {exc}")
+                message, status = "No pude completar la orden de esta canción.", "error"
+            log(f"Canción [{label}] [{status}]: {message}")
+            self.events.put(("opera_action", message, label, status))
+
+        threading.Thread(target=worker, daemon=True, name="zero-music-selection").start()
 
     def _open_fortnite(self, *, voice=False):
         if self._fortnite_busy:
@@ -3366,13 +3969,18 @@ class ZeroChat:
             AUDIO_OUTPUT_COMMANDS, NOW_PLAYING, CLOSE_POPUP, FOLLOWUP_CHOICES,
             OPEN_DISCORD_SHARE, OPEN_NETFLIX_MESSI, OPEN_ZERO_CHAT, OPEN_ZERO_LOG,
             OPEN_ZERO_SETTINGS,
-            DISCORD_CALL_CONTROLS, DISCORD_LEGACY_MIC, DISCORD_STOP_SHARE_PHRASES,
-            OPERA_TRACK_ACTIONS, PLAY_EXPLOSION, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK, SHUTDOWN_ANSWERS,
-            SHUTDOWN_CONFIRM, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, local_answer,
+            DISCORD_CALL_CONTROLS, DISCORD_LEGACY_MIC, DISCORD_MUSIC_PROMPT, DISCORD_MUSIC_QUESTION,
+            DISCORD_STOP_SHARE_PHRASES,
+            CHOOSE_MUSIC_TRACK, MUSIC_MORE, OPERA_TRACK_ACTIONS, PLAY_DISCORD_TRACK, PLAY_EXPLOSION, PLAY_OPERA_MUSIC,
+            PLAY_OPERA_TRACK, SHUTDOWN_ANSWERS,
+            TOGGLE_PRESENCE, SHUTDOWN_CONFIRM, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, local_answer,
         )
-        from core.wake_word import IDLE_CLOSE, IDLE_NOTICE
+        from core.wake_word import IDLE_CLOSE, IDLE_NOTICE, PUSH_TO_TALK_MISSED
 
         if self._ai_hud_pending and command not in {CLOSE_POPUP, OPEN_ZERO_CHAT, AI_MODE_OFF}:
+            return
+        if command == PUSH_TO_TALK_MISSED:
+            self._voice_feedback("Orden sin reconocer", "Prueba una frase de Calibrar voz.", ERROR_COLOR)
             return
         if command in {IDLE_CLOSE, IDLE_NOTICE} and self.voice_popup._media_active:
             return
@@ -3390,11 +3998,20 @@ class ZeroChat:
             else:
                 if command == CLOSE_POPUP and self._ai_hud_pending:
                     self._cancel_ai_request()
+                if command == CLOSE_POPUP and getattr(self, "_music_picker", None) is not None:
+                    log("Voz: cerro el panel de canciones")
+                    self._close_music_picker()
+                    return
                 self.voice_popup.hide()
                 if command == OPEN_ZERO_SETTINGS:
                     self._show_settings()
                 elif command == OPEN_ZERO_LOG:
                     self._show_logs()
+            return
+        if command == MUSIC_MORE:
+            if getattr(self, "_music_picker", None) is not None and self._music_results:
+                log("Voz: pagina siguiente de canciones")
+                self._music_next_page()
             return
         if command is None or not self.accept_voice_command or self.busy or self.pending_voice_command:
             return
@@ -3418,6 +4035,9 @@ class ZeroChat:
         if command in SHUTDOWN_ANSWERS:
             self._answer_shutdown(command == SHUTDOWN_CONFIRM)
             return
+        if command == TOGGLE_PRESENCE:
+            self._run_presence_mode()
+            return
         if command in WINDOWS_DEVICE_COMMANDS:
             self.voice_popup.hide()
             self._change_windows_device(*WINDOWS_DEVICE_COMMANDS[command])
@@ -3432,10 +4052,18 @@ class ZeroChat:
                                     call_action=DISCORD_CALL_CONTROLS.get(command))
             return
         self.voice_prompt = None
+        if command == DISCORD_MUSIC_PROMPT:
+            self.voice_popup.update(DISCORD_MUSIC_QUESTION, "Di el título y, si quieres, el artista.",
+                                    YELLOW, mode="question")
+            sound("question")
+            return
         if command == PLAY_EXPLOSION:
             self.voice_popup.play_explosion()
             return
-        if isinstance(command, str) and (command.startswith(PLAY_OPERA_TRACK)
+        if isinstance(command, str) and command.startswith(CHOOSE_MUSIC_TRACK):
+            self._choose_music(int(command.removeprefix(CHOOSE_MUSIC_TRACK)))
+            return
+        if isinstance(command, str) and (command.startswith((PLAY_OPERA_TRACK, PLAY_DISCORD_TRACK))
                 or command in OPERA_TRACK_ACTIONS
                 or command in {PLAY_OPERA_MUSIC, OPEN_NETFLIX_MESSI, "abre netflix.com en mi opera"}):
             self._run_opera_action(OPEN_NETFLIX_MESSI if command == "abre netflix.com en mi opera" else command)
@@ -3545,8 +4173,35 @@ class ZeroChat:
                 if kind == "wake_word":
                     self._on_voice_wake()
 
+                elif kind == "push_to_talk":
+                    self._on_push_to_talk(event[1])
+
+                elif kind == "tray_action":
+                    self.root.after_idle(event[1])
+
                 elif kind == "voice_command":
                     self._on_voice_command(event[1])
+
+                elif kind == "tas_hotkey":
+                    self._run_tas_hotkey(event[1], event[2])
+
+                elif kind == "tas_hotkey_progress" and event[1] is self._tas_hotkey_run:
+                    if event[2] == "tas_focus" and not self._tas_hotkey_waiting:
+                        self._tas_hotkey_waiting = True
+                        self.voice_popup.show()
+                        self._voice_feedback("Activa la ventana", "Cambia a la aplicación guardada con Alt+Tab.",
+                                             ACCENT, waiting=True)
+                    elif event[2] != "tas_focus" and self._tas_hotkey_waiting:
+                        self._tas_hotkey_waiting = False
+                        self.voice_popup.suspend()
+
+                elif kind == "tas_hotkey_done":
+                    self._tas_hotkey_run = None
+                    if self._tas_hotkey_waiting:
+                        self._tas_hotkey_waiting = False
+                        self.voice_popup.suspend()
+                    self._append(event[1], "error" if event[2] else "system")
+                    sound("error" if event[2] else "done")
 
                 elif kind == "reply":
                     payload, elapsed = event[1], event[2]
@@ -3683,7 +4338,46 @@ class ZeroChat:
                         self.voice_popup.show()
                         self._voice_feedback("Fortnite", message, SIGNAL if verified else ACCENT)
 
-                elif kind in {"discord_share", "opera_action"}:
+                elif kind == "music_results" and event[1] == self._music_generation:
+                    from core.music_picker import show_music_picker
+
+                    _, _, query, destination, results = event
+                    if results:
+                        self._music_results = results
+                        self._music_destination = destination
+                        self._music_page = 0
+                        self._show_music_hud(
+                            "Di «opción uno», «opción dos»… o «cerrar»." if self._music_page_count() == 1
+                            else "Di «opción uno», «opción dos»… «siguiente» o «cerrar».",
+                            YELLOW,
+                        )
+                        self._music_picker = show_music_picker(
+                            self.root, query, self._music_page_rows()[0], destination, self._close_music_picker,
+                            anchor=self.voice_popup.panel_rect(), bounds=self.voice_popup.monitor(),
+                            pages=self._music_page_count(),
+                        )
+                        self._music_rows = self._music_picker.rows
+                        self._apply_music_covers()
+                        self.voice_popup.window.lift()
+                        sound("question")
+                        self._music_listen_until = time.monotonic() + 30
+                    else:
+                        self.voice_popup.show()
+                        self._voice_feedback("YouTube Music", f"No encontré canciones para «{query}».", ERROR_COLOR)
+
+                elif kind == "music_cover" and event[1] == self._music_generation:
+                    from PIL import ImageTk
+
+                    self._music_covers[event[2]] = event[3]
+                    row = self._music_rows.get(event[2])
+                    if row is not None:
+                        row.image = ImageTk.PhotoImage(event[3], master=row)
+                        row.configure(image=row.image)
+
+                elif kind == "music_voice_choice" and event[1] == self._music_generation:
+                    self._choose_music(event[2])
+
+                elif kind in {"discord_share", "opera_action", "presence_mode"}:
                     self._append(event[1], "system")
                     calibration = getattr(self, "_voice_calibration", None)
                     if event[2] == "Windows" and calibration is not None and calibration.window.winfo_exists():
@@ -3798,6 +4492,7 @@ class ZeroChat:
 
         window = tk.Toplevel(self.root)
         window.title("Pantalla")
+        apply_panel_opacity(window)
         window.attributes("-topmost", True)
         window.configure(bg=BG)
 
@@ -3894,15 +4589,9 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
         os.environ.setdefault("PRIMARY_MODEL", os.environ["OLLAMA_MODEL"])
         root.withdraw()
     try:
-        chat = ZeroChat(root, background=background)
+        chat = ZeroChat(root, background=background, voice_enabled=voice)
         if voice:
-            from core.opera_music import music_bridge
             from core.wake_word import listen_for_wake_word
-
-            try:
-                music_bridge.start()
-            except Exception as exc:
-                log(f"Extensión de YouTube Music no disponible: {exc}")
             threading.Thread(
                 target=listen_for_wake_word,
                 args=(
@@ -3913,7 +4602,11 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
                     lambda level: setattr(chat, "voice_level", level),
                     chat._voice_listener_busy,
                 ),
-                kwargs={"music_titles": os.name == "nt", "ai_active": lambda: chat.ai_mode},
+                kwargs={"music_titles": os.name == "nt", "ai_active": lambda: chat.ai_mode,
+                        "push_to_talk": chat._tas_hotkeys.push_to_talk_state,
+                        "on_push_to_talk": lambda waiting: chat.events.put(("push_to_talk", waiting)),
+                        "music_selection": chat._listening_for_music,
+                        "on_music_choice": lambda generation, number: chat.events.put(("music_voice_choice", generation, number))},
                 daemon=True,
             ).start()
             # Los índices de apps tardan ~1 s: se preparan antes de la primera orden.
@@ -3947,7 +4640,34 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
             root.after(150, poll_open_request)
 
         root.after(150, poll_open_request)
-    root.mainloop()
+    tray = None
+    if os.name == "nt":
+        try:
+            from core.notification_area import NotificationArea
+
+            tray = NotificationArea(root, (
+                ("Abrir Zero", chat._show_window),
+                ("Abrir navegador de Zero…", chat._show_browser),
+                ("Cerrar navegador de Zero", chat._close_browser),
+                ("Configuración", chat._show_settings),
+                ("Secuencias TAS…", chat._show_tas_editor),
+                ("Salir de Zero", root.destroy),
+            ), log, lambda action: chat.events.put(("tray_action", action)))
+        except Exception as exc:
+            log(f"Área de notificación de Zero: {exc}")
+    try:
+        root.mainloop()
+    finally:
+        try:
+            if tray is not None:
+                tray.close()
+        finally:
+            from core.zero_browser import zero_browser
+
+            try:
+                zero_browser.close()
+            finally:
+                chat._tas_hotkeys.close()
 
 
 if __name__ == "__main__":

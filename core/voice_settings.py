@@ -32,6 +32,7 @@ def _load(path: Path, mtime: int, size: int):
             "trace": data.get("trace") if type(data.get("trace")) is bool else None,
             "acoustic_only": data.get("acoustic_only") is not False,
             "wake_monitor": monitor,
+            "push_to_talk": data.get("push_to_talk") if isinstance(data.get("push_to_talk"), str) else "",
             "aliases": {
                 command: tuple(phrase for phrase in phrases if isinstance(phrase, str))
                 for command, phrases in aliases.items() if isinstance(phrases, list)
@@ -52,6 +53,7 @@ def read_settings():
         "aliases": dict(data.get("aliases", {})),
         "acoustic_only": data.get("acoustic_only", True),
         "wake_monitor": data.get("wake_monitor", "any"),
+        "push_to_talk": data.get("push_to_talk", ""),
     }
 
 

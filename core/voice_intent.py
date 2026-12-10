@@ -173,6 +173,7 @@ STOP_DISCORD_SHARE = "corta directo"
 DISCORD_CALL_CONTROLS = {"silencia micro": "mute", "descilencia micro": "unmute",
                          "sal de la llamada": "leave"}
 DISCORD_LEGACY_MIC = {"silencia mi micro": "silencia micro", "activa mi micro": "descilencia micro"}
+TOGGLE_PRESENCE = "modo desconectado"
 WINDOWS_DEVICE_COMMANDS = {"activa cam": ("camera", True), "desactiva cam": ("camera", False),
                            "activa micro": ("microphone", True), "desactiva micro": ("microphone", False)}
 NOW_PLAYING = "que esta sonando"
@@ -194,10 +195,22 @@ def ai_command(text: str) -> str | None:
 
 
 AUDIO_OUTPUT_COMMANDS = {f"audio a {target}": target for target in ("monitor", "audifonos", "pc")}
+_AUDIO_TARGETS = {
+    "monitor": "monitor", "pantalla": "monitor",
+    "audifonos": "audifonos", "auriculares": "audifonos", "cascos": "audifonos", "diadema": "audifonos",
+    "pc": "pc", "altavoces": "pc", "parlantes": "pc", "bocinas": "pc",
+}
 _AUDIO_OUTPUT_REQUEST = re.compile(
-    r"(?:(?:cambia|pasa)\s+|(?:(?:cambia|pasa|manda|pon)\s+)?"
-    r"(?:(?:el\s+)?(?:audio|sonido)|(?:la\s+)?salida(?: de audio)?)\s+)"
-    r"(?:a|en|por|al)\s+(?:(?:el|la|los)\s+)?(monitor|audifonos|auriculares|pc)"
+    r"(?:"
+    r"(?:(?:cambia|cambiar|pasa|pasar|manda|mandar|pon|poner|ponme)\s+)?"
+    r"(?:(?:el|la)\s+)?(?:audio|sonido|salida(?:\s+de\s+audio)?)\s+"
+    r"(?:(?:a|al|en|por|hacia|para)\s+)?"
+    r"|(?:cambia|cambiar|pasa|pasar|manda|mandar|pon|poner|ponme)\s+"
+    r"(?:(?:a|al|en|para)\s+)?"
+    r")"
+    r"(?:(?:el|la|los|las|mi|mis)\s+)?"
+    r"(" + "|".join(_AUDIO_TARGETS) + r")"
+    r"(?:\s+por\s+favor)?"
 )
 
 
@@ -207,8 +220,7 @@ def windows_media_command(text: str) -> str | None:
         return NOW_PLAYING
     match = _AUDIO_OUTPUT_REQUEST.fullmatch(plain)
     if match:
-        target = "audifonos" if match[1] == "auriculares" else match[1]
-        return f"audio a {target}"
+        return f"audio a {_AUDIO_TARGETS[match[1]]}"
     return None
 
 DISCORD_STOP_SHARE_PHRASES = {STOP_DISCORD_SHARE, "corta pantalla", "deja de compartir pantalla"}
@@ -228,21 +240,34 @@ CLOSE_PHRASES = {"cerrar", "cierra", "cerrar ventana", "cierra la ventana", "cie
 PLAY_EXPLOSION = "explota"
 PLAY_OPERA_MUSIC = "pon musica"
 PLAY_OPERA_TRACK = "reproduce cancion "
+PLAY_DISCORD_TRACK = "reproduce en discord cancion "
+DISCORD_MUSIC_PROMPT = "pon en discord la cancion"
+DISCORD_MUSIC_QUESTION = "¿Qué canción pongo en Discord?"
+DISCORD_MUSIC_PHRASES = frozenset({DISCORD_MUSIC_PROMPT, "reproduce en discord la cancion",
+                                   "pon en discord cancion", "reproduce en discord cancion"})
+CHOOSE_MUSIC_TRACK = "elige cancion "
+MUSIC_OPTIONS = tuple(f"{CHOOSE_MUSIC_TRACK}{number}" for number in range(1, 7))
 PAUSE_OPERA_TRACK = "pausa la musica"
 RESUME_OPERA_TRACK = "reproduce la musica"
 NEXT_OPERA_TRACK = "siguiente cancion"
 PREVIOUS_OPERA_TRACK = "cancion anterior"
 SHOW_OPERA_TRACK = "abre reproductor de musica"
+MUSIC_MORE = "siguiente"
 OPERA_TRACK_ACTIONS = {
     PAUSE_OPERA_TRACK: "pause",
     RESUME_OPERA_TRACK: "resume",
     NEXT_OPERA_TRACK: "next",
     PREVIOUS_OPERA_TRACK: "previous",
-    SHOW_OPERA_TRACK: "show",
+    # Abrir el reproductor y «abre música» eran dos órdenes iguales: se queda una.
+    SHOW_OPERA_TRACK: "maximize",
 }
 OPEN_NETFLIX_MESSI = "abre netflix.com"
 
 _TRACK_CONTROLS = {
+    PLAY_OPERA_MUSIC: PLAY_OPERA_MUSIC,
+    "pon musica en opera": PLAY_OPERA_MUSIC,
+    "reproduce musica": PLAY_OPERA_MUSIC,
+    "reproduce musica en opera": PLAY_OPERA_MUSIC,
     PAUSE_OPERA_TRACK: PAUSE_OPERA_TRACK,
     "pausa la cancion": PAUSE_OPERA_TRACK,
     RESUME_OPERA_TRACK: RESUME_OPERA_TRACK,
@@ -254,6 +279,9 @@ _TRACK_CONTROLS = {
     "abre el reproductor de musica": SHOW_OPERA_TRACK,
     "abre youtube music": SHOW_OPERA_TRACK,
     "muestra youtube music": SHOW_OPERA_TRACK,
+    "abre musica": SHOW_OPERA_TRACK,
+    "abre music": SHOW_OPERA_TRACK,
+    "abre la musica": SHOW_OPERA_TRACK,
     NEXT_OPERA_TRACK: NEXT_OPERA_TRACK,
     "pon la siguiente": NEXT_OPERA_TRACK,
     "pon la siguiente cancion": NEXT_OPERA_TRACK,
@@ -265,11 +293,54 @@ _TRACK_CONTROLS = {
     "vuelve a la cancion anterior": PREVIOUS_OPERA_TRACK,
 }
 
+_GENERAL_MUSIC = re.compile(
+    r"(?:por favor )?(?:(?:pon(?:me)?|reproduce|coloca(?:me)?) (?:(?:la|algo de|un poco de) )?"
+    r"|(?:quiero|me gustaria) (?:escuchar|oir) )musica"
+    r"(?: en (?:youtube music|yt music|zero|(?:mi )?opera(?: gx)?))?(?: por favor)?"
+)
+
 _TRACK_REQUEST = re.compile(
     r"^(?:pon(?:me)?|reproduce)\s+(?:(?:(?:la\s+)?canci[oó]n|el tema)\s+)(.+)$",
     re.IGNORECASE,
 )
 _TRACK_SERVICE = re.compile(r"\s+en\s+(?:youtube\s+music|yt\s+music|opera(?:\s+gx)?)$", re.IGNORECASE)
+_DISCORD_TRACK_REQUEST = re.compile(
+    r"^(?:pon(?:me)?|reproduce)\s+en\s+discord\s+(?:la\s+)?canci[oó]n\s+(.+)$", re.IGNORECASE,
+)
+_TRACK_VERB_START = re.compile(
+    r"^(?:por favor\s+)?(?:pon(?:er|e|en|me|ga)?|reproduce|reproducir|coloca(?:me)?)\b"
+)
+_TRACK_NOUN_TITLE = re.compile(r"\b(?:canci[oó]n|tema)\s+(.+)$", re.IGNORECASE)
+_TRACK_NOUN = re.compile(r"\b(?:cancion|tema)\b")
+
+
+def _discord_like(word: str) -> bool:
+    return len(word) >= 5 and SequenceMatcher(None, word, "discord").ratio() >= 0.8
+
+
+def looks_like_discord(text: str) -> bool:
+    """Moonshine escribe «disco», «discor» o «discod» por «discord».
+
+    Solo cuenta en la posición del servicio (antes de «canción») o al final
+    («… en disco»), para no confundir títulos como «Disco Inferno».
+    """
+    words = normalize(text).split()
+    noun = next((index for index, word in enumerate(words) if word in {"cancion", "tema"}), None)
+    for index, word in enumerate(words):
+        if not _discord_like(word):
+            continue
+        if noun is None or index < noun:
+            return True
+        if index and words[index - 1] == "en":
+            return True
+    return False
+
+
+def _without_discord_tail(title: str) -> str:
+    words = title.split()
+    if len(words) >= 2 and words[-2].casefold() == "en" and _discord_like(normalize(words[-1])):
+        return " ".join(words[:-2])
+    return title
 
 
 def requested_track(text: str) -> str | None:
@@ -282,13 +353,62 @@ def requested_track(text: str) -> str | None:
     if match is None:
         return None
     title = match[1].strip(" .,!¡¿?«»\"")
-    if 1 <= len(title) <= 160 and normalize(title) not in {"", "musica"}:
+    if 1 <= len(title) <= 160 and normalize(title) != "musica" and any(char.isalnum() for char in title):
         return title
     return None
 
 
+def requested_discord_track(text: str) -> str | None:
+    phrase = " ".join(text.split()).strip(" .,!¡¿?")
+    match = _DISCORD_TRACK_REQUEST.fullmatch(phrase)
+    if match:
+        return requested_track(f"pon la canción {match[1]}")
+    # «Ponen disco en la canción X»: el destino se acerca a «discord» pero no es exacto.
+    if not (looks_like_discord(phrase) and _TRACK_VERB_START.match(normalize(phrase))):
+        return None
+    noun = _TRACK_NOUN_TITLE.search(phrase)
+    if not noun:
+        return None
+    title = _without_discord_tail(noun[1])
+    return requested_track(f"pon la canción {title}")
+
+
+def discord_music_prompt_request(text: str) -> str | None:
+    """«Pon en Discord la canción» sin título, aunque el destino llegue mal transcrito."""
+    plain = normalize(text).strip(" .")
+    if plain in DISCORD_MUSIC_PHRASES:
+        return DISCORD_MUSIC_PROMPT
+    if (looks_like_discord(plain) and _TRACK_VERB_START.match(plain)
+            and _TRACK_NOUN.search(plain) and not _TRACK_NOUN_TITLE.search(plain)):
+        return DISCORD_MUSIC_PROMPT
+    return None
+
+
+def music_choice(text: str) -> int | None:
+    plain = normalize(text).strip(" .")
+    match = re.fullmatch(r"(?:pon la|elige la|elige cancion|opcion|cancion) ([1-6]|uno|una|dos|tres|cuatro|cinco|seis)", plain)
+    if match:
+        value = match[1]
+        return int(value) if value.isdigit() else {"uno": 1, "una": 1, "dos": 2, "tres": 3,
+                                                    "cuatro": 4, "cinco": 5, "seis": 6}[value]
+    return None
+
+
 def requested_track_control(text: str) -> str | None:
-    return _TRACK_CONTROLS.get(normalize(text).strip(" ."))
+    phrase = normalize(text).strip(" .")
+    if control := _TRACK_CONTROLS.get(phrase):
+        return control
+    if _GENERAL_MUSIC.fullmatch(phrase):
+        return PLAY_OPERA_MUSIC
+    return None
+
+
+MUSIC_OR_AI = {PLAY_OPERA_MUSIC, AI_MODE_ON}
+
+
+def music_or_ai_command(text: str) -> str | None:
+    command = ai_command(text) or requested_track_control(text)
+    return command if command in MUSIC_OR_AI else None
 
 
 QUESTION_COMMANDS = {
@@ -432,12 +552,12 @@ def resolve_command(text: str, *, exact_only: bool = False) -> Optional[str]:
     media = ai_command(plain) or windows_media_command(plain)
     if media:
         return media
-    if plain in {"hola", PLAY_EXPLOSION, PLAY_OPERA_MUSIC}:
+    if plain in {"hola", PLAY_EXPLOSION}:
         return plain
-    if plain in _TRACK_CONTROLS:
-        return _TRACK_CONTROLS[plain]
-    if plain in {"pon musica en opera", "reproduce musica", "reproduce musica en opera"}:
-        return PLAY_OPERA_MUSIC
+    if control := requested_track_control(plain):
+        return control
+    if plain in DISCORD_MUSIC_PHRASES or discord_music_prompt_request(plain):
+        return DISCORD_MUSIC_PROMPT
     if plain in {"abre netflix", "abre netflix con messi", "abre netflix con el perfil messi", "abre netflix perfil messi",
                  "abre netflix en opera", "abre netflix.com en mi opera"}:
         return OPEN_NETFLIX_MESSI
@@ -445,6 +565,8 @@ def resolve_command(text: str, *, exact_only: bool = False) -> Optional[str]:
         return WINDOWS_SHUTDOWN
     if plain in SHUTDOWN_ANSWERS:
         return plain
+    if plain == TOGGLE_PRESENCE:
+        return TOGGLE_PRESENCE
     if plain in DISCORD_SHARE_PHRASES:
         return OPEN_DISCORD_SHARE
     if plain in DISCORD_STOP_SHARE_PHRASES:

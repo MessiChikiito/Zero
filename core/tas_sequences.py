@@ -9,9 +9,11 @@ import re
 import tempfile
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path, PureWindowsPath
 
 from core.discord_tas import PATCH_LENGTH, _matches_patch, _patch_at, capture_point, physical_pixels
+from core.tas_hotkeys import normalize_hotkey
 from core.voice_intent import normalize
 from tools import autonomy
 from tools.windows_control import focus_window_handle, foreground_window_state, window_at_point
@@ -61,6 +63,17 @@ def _valid_app(window):
 
 def validate_step(step):
     kind = step["kind"]
+    if kind in {"wait_control", "wait_visual"}:
+        timeout = float(step["timeout"])
+        if not math.isfinite(timeout) or not 0.1 <= timeout <= 60:
+            raise ValueError("El tiempo máximo debe estar entre 0,1 y 60 segundos.")
+        if kind == "wait_visual":
+            point = validate_step({"kind": "click", "point": step["point"]})["point"]
+            return {"kind": kind, "timeout": timeout, "point": point}
+        name = step["name"].strip()
+        if not name or len(name) > 200 or not name.isprintable():
+            raise ValueError("Escribe el nombre exacto del control, de 1 a 200 caracteres.")
+        return {"kind": kind, "timeout": timeout, "name": name}
     if kind == "key":
         return {"kind": kind, "keys": validate_keys(step["keys"])}
     if kind == "text":
@@ -120,6 +133,11 @@ def load_sequences():
                 saved[key] = _validate_sequence(data)
             except (TypeError, KeyError, ValueError, AttributeError):
                 continue
+            try:
+                if hotkey := normalize_hotkey(data.get("hotkey", "")):
+                    saved[key]["hotkey"] = hotkey
+            except (AttributeError, ValueError):
+                pass
     return saved
 
 
@@ -136,25 +154,33 @@ def _write_sequences(sequences):
         temporary.unlink(missing_ok=True)
 
 
-def save_sequence(sequence, sequence_id=None):
+def save_sequence(sequence, sequence_id=None, *, bind_hotkey=None):
     saved = load_sequences()
     if sequence_id is not None and sequence_id not in saved:
         raise ValueError("La secuencia ya no existe. Créala de nuevo.")
+    hotkey = normalize_hotkey(sequence.get("hotkey", saved.get(sequence_id, {}).get("hotkey", "")))
     sequence = _validate_sequence(sequence)
     label = normalize(sequence["name"]).strip(" .")
     if _ID.fullmatch(label):
         raise ValueError("Usa un nombre descriptivo para la secuencia.")
     if any(normalize(data["name"]).strip(" .") == label for key, data in saved.items() if key != sequence_id):
         raise ValueError("Ya existe una secuencia con ese nombre.")
+    if hotkey:
+        for key, data in saved.items():
+            if key != sequence_id and data.get("hotkey") == hotkey:
+                raise ValueError(f"{hotkey} ya está asignado a «{data['name']}».")
+        sequence["hotkey"] = hotkey
     key = sequence_id or uuid.uuid4().hex
-    _write_sequences({**saved, key: sequence})
+    with bind_hotkey(key, hotkey) if bind_hotkey else nullcontext():
+        _write_sequences({**saved, key: sequence})
     return key
 
 
-def delete_sequence(sequence_id):
+def delete_sequence(sequence_id, *, bind_hotkey=None):
     sequences = load_sequences()
     if sequences.pop(sequence_id, None) is not None:
-        _write_sequences(sequences)
+        with bind_hotkey(sequence_id, "") if bind_hotkey else nullcontext():
+            _write_sequences(sequences)
 
 
 def sequence_command(sequence_id, step=None):
@@ -294,6 +320,43 @@ class _Keys:
             self.sender.platformModule._keyUp(self.held.pop())
 
 
+def _wait_until(ready, timeout, check_window, description):
+    deadline = time.monotonic() + timeout
+    while True:
+        check_window()
+        if ready():
+            check_window()
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Agoté {timeout:g} s esperando {description}.")
+        time.sleep(min(0.1, remaining))
+
+
+def _wait_for_named_control(handle, action, check_window):
+    import pythoncom
+    from comtypes import COMError
+    from pywinauto import Desktop
+    from pywinauto.findwindows import ElementNotFoundError
+
+    name = action["name"]
+    pythoncom.CoInitialize()
+    try:
+        window = Desktop(backend="uia").window(handle=handle)
+
+        def ready():
+            try:
+                matches = [control for control in window.wrapper_object().descendants(title=name)
+                           if control.is_visible() and control.is_enabled()]
+            except (COMError, ElementNotFoundError):
+                return False
+            return len(matches) == 1
+
+        _wait_until(ready, action["timeout"], check_window, f"que «{name}» esté visible y habilitado")
+    finally:
+        pythoncom.CoUninitialize()
+
+
 def replay(sequence, step=None, *, progress=None):
     import pyautogui
     import win32api
@@ -353,13 +416,15 @@ def replay(sequence, step=None, *, progress=None):
             number = step if step is not None else index + 1
             if progress is not None:
                 progress(f"tas_step:{number}:{len(sequence['steps'])}")
-            check_window()
             try:
+                check_window()
                 if action["kind"] == "wait":
                     until = time.monotonic() + action["seconds"]
                     while time.monotonic() < until:
                         check_window()
                         time.sleep(min(0.05, max(0, until - time.monotonic())))
+                elif action["kind"] == "wait_control":
+                    _wait_for_named_control(handle, action, check_window)
                 elif action["kind"] == "key":
                     keys.press(action["keys"], check_window)
                 elif action["kind"] == "text":
@@ -373,9 +438,19 @@ def replay(sequence, step=None, *, progress=None):
                     left, top, right, bottom = bounds
                     point = action["point"]
                     x, y = left + point["x"], top + point["y"]
-                    if ((right - left, bottom - top) != (point["width"], point["height"])
-                            or window_at_point(x, y) != handle
-                            or not _matches_patch(bytes.fromhex(point["patch"]), _patch_at(x, y))):
+                    dimensions_match = (right - left, bottom - top) == (point["width"], point["height"])
+                    saved_patch = bytes.fromhex(point["patch"])
+
+                    def point_matches():
+                        return window_at_point(x, y) == handle and _matches_patch(saved_patch, _patch_at(x, y))
+
+                    if action["kind"] == "wait_visual":
+                        if not dimensions_match:
+                            raise RuntimeError("El tamaño de la ventana cambió desde la captura del punto.")
+                        _wait_until(point_matches, action["timeout"], check_window,
+                                    f"la imagen guardada en X {point['x']}, Y {point['y']}")
+                        continue
+                    if not dimensions_match or not point_matches():
                         raise RuntimeError(f"El punto de clic en X {point['x']}, Y {point['y']} cambió.")
                     check_window()
                     if window_at_point(x, y) != handle:
@@ -385,7 +460,7 @@ def replay(sequence, step=None, *, progress=None):
                 raise TASStopped("El ratón activó la parada de seguridad.") from None
             except TASStopped:
                 raise
-            except RuntimeError as exc:
+            except (OSError, RuntimeError) as exc:
                 raise RuntimeError(f"Paso {number}: {exc}") from exc
         check_stop()
 

@@ -6,7 +6,7 @@ import tkinter as tk
 from dataclasses import asdict
 from tkinter import colorchooser, messagebox, ttk
 
-from core.app_settings import save_voice_hud, voice_hud_settings, voice_style
+from core.app_settings import save_voice_hud, voice_hud_settings, voice_style, window_opacity
 from core.editor_style import style_editor
 from core.hud_settings import HudSettings, NUMERIC_LIMITS, PANEL_WIDTH, panel_height, panel_position, position_percent
 from core.ui_theme import (
@@ -27,7 +27,7 @@ _SCREEN_BG = "#0d191e"
 _NUMBER_LABELS = {
     "x_pct": "Horizontal (%)", "y_pct": "Vertical (%)",
     "padding_x": "Margen horizontal (px)", "padding_y": "Margen vertical (px)",
-    "scale_pct": "Tamaño (%)", "opacity_pct": "Opacidad (%)",
+    "scale_pct": "Tamaño (%)",
     "tilt_pct": "Inclinación (%)", "curve_pct": "Curvatura (%)",
     "edge_inset": "Separación del borde (px)", "edge_width": "Grosor (px)", "edge_glow": "Halo (px)",
     "edge_opacity": "Opacidad del neón (%)",
@@ -111,7 +111,7 @@ class VoiceHudEditor:
         style.configure("Hud.Selected.Zero.TButton", background=SURFACE, foreground=SIGNAL, bordercolor=SIGNAL)
         self.save_button.configure(style="Hud.Primary.Zero.TButton")
         for variable in (*self.variables.values(), self.preview_mode, self.preview_choice):
-            variable.trace_add("write", self._queue_preview)
+            variable.trace_add("write", self.refresh_preview)
         self.window.bind("<Destroy>", self._destroy, add="+")
         self.show()
 
@@ -126,7 +126,7 @@ class VoiceHudEditor:
         self.canvas = tk.Canvas(parent, width=490, height=380, bg=PANEL,
                                 highlightbackground=BORDER, highlightthickness=1, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Configure>", self._queue_preview)
+        self.canvas.bind("<Configure>", self.refresh_preview)
         self.canvas.bind("<ButtonPress-1>", self._begin_drag)
         self.canvas.bind("<B1-Motion>", self._move_panel)
         self.canvas.bind("<ButtonRelease-1>", self._end_drag)
@@ -158,13 +158,13 @@ class VoiceHudEditor:
         self._numbers(tab, ("x_pct", "y_pct", "padding_x", "padding_y"), start=3)
 
     def _build_panel(self, tab):
-        self._numbers(tab, ("scale_pct", "opacity_pct", "tilt_pct", "curve_pct"))
+        self._numbers(tab, ("scale_pct", "tilt_pct", "curve_pct"))
         ttk.Label(tab, text="Inclinación de −250 % a 250 %. Los valores negativos invierten el lado bajo.\n"
                             "Curvatura de 0 % a 300 %.", wraplength=360).grid(
-            row=4, column=0, columnspan=3, sticky="w", pady=(8, 12),
+            row=3, column=0, columnspan=3, sticky="w", pady=(8, 12),
         )
         ttk.Checkbutton(tab, text="Mostrar figura animada", variable=self.variables["show_figure"]).grid(
-            row=5, column=0, columnspan=3, sticky="w",
+            row=4, column=0, columnspan=3, sticky="w",
         )
 
     def _build_edges(self, tab):
@@ -216,7 +216,7 @@ class VoiceHudEditor:
             self.monitors[target] = "Monitor desconectado"
         self.monitor_picker.configure(values=tuple(self.monitors.values()))
         self.monitor_picker.set(self.monitors[target])
-        self._queue_preview()
+        self.refresh_preview()
         self.window.lift()
 
     def _select_monitor(self, _event):
@@ -248,7 +248,7 @@ class VoiceHudEditor:
             data[key] = value
         return HudSettings.from_mapping(data)
 
-    def _queue_preview(self, *_):
+    def refresh_preview(self, *_):
         if self._preview_job is None:
             self._preview_job = self.window.after_idle(self._render)
 
@@ -283,6 +283,7 @@ class VoiceHudEditor:
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
         if width < 48 or height < 48:
             return
+        opacity = window_opacity()
         if self.preview_mode.get() == "Pantalla":
             panel_x, panel_y, scale = self._draw_screen(settings, edge_color, width, height)
             self.readout.set(f"Arrastra el cuadro · Horizontal {settings.x_pct} % · Vertical {settings.y_pct} %")
@@ -291,8 +292,8 @@ class VoiceHudEditor:
             base_height = panel_height(settings)
             scale = min(settings.scale_pct / 100, (width - 44) / PANEL_WIDTH, (height - 44) / base_height)
             panel_x, panel_y = (width - PANEL_WIDTH * scale) / 2, (height - base_height * scale) / 2
-            self.readout.set(f"Tamaño {settings.scale_pct} % · Opacidad {settings.opacity_pct} %")
-        self.panel.configure(settings, palette, scale, backdrop=_SCREEN_BG if self._screen else PANEL)
+            self.readout.set(f"Tamaño {settings.scale_pct} % · Opacidad {round(opacity * 100)} %")
+        self.panel.configure(settings, palette, scale, backdrop=_SCREEN_BG if self._screen else PANEL, opacity=opacity)
         self.panel.move(panel_x, panel_y)
         self.canvas.tag_raise(self.panel.TAG)
         self.panel.set_state(status, message, mode)

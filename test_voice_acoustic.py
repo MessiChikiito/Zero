@@ -58,6 +58,26 @@ class AcousticVoiceTests(unittest.TestCase):
             profiles = voice_acoustic.load_profiles()
             np.testing.assert_array_equal(profiles[command]["bands"][:, 0, 0], np.arange(33))
 
+    def test_rejection_logs_partial_matches_and_discord_duration_filter(self):
+        from core.voice_intent import DISCORD_MUSIC_PROMPT
+
+        profiles = {name: np.zeros(3, dtype=voice_acoustic.SAMPLE_DTYPE)
+                    for name in (DISCORD_MUSIC_PROMPT, "configuracion")}
+        profiles[DISCORD_MUSIC_PROMPT]["duration_ms"] = 900
+        profiles["configuracion"]["duration_ms"] = 1400
+        signature = (profiles["configuracion"][0]["bands"], 1400)
+        log = Mock()
+        with (
+            patch.object(voice_acoustic, "recognition_profiles", return_value=profiles),
+            patch.object(voice_acoustic, "command_signature", return_value=signature),
+            patch.object(voice_acoustic, "acoustic_distance", side_effect=[0.4, 0.5, 0.6]) as distance,
+        ):
+            self.assertIsNone(voice_acoustic.recognize_command(b"", self.rate, on_rejection=log))
+        self.assertEqual(distance.call_count, 3)
+        message = log.call_args.args[0]
+        self.assertIn("«configuracion» (1/2 coincidencias, duración compatible con 3/3 muestras", message)
+        self.assertIn(f"«{DISCORD_MUSIC_PROMPT}» (0/2 coincidencias, duración compatible con 0/3 muestras)", message)
+
     def test_multiple_targets_and_ambiguous_audio(self):
         with tempfile.TemporaryDirectory() as folder, patch.multiple(
             voice_acoustic, PROFILE_PATH=Path(folder) / "commands.json", LEGACY_PATH=Path(folder) / "legacy.npy",
@@ -84,6 +104,29 @@ class AcousticVoiceTests(unittest.TestCase):
             ("corta pantalla", "deja de compartir pantalla", "compartir pantalla en discord"),
         ))
         self.assertIsNone(voice_acoustic.command_from_matches(("activa micro", "desactiva micro")))
+
+    def test_audio_outputs_break_ties_by_distance_but_never_risky_orders(self):
+        import numpy as np
+
+        from core.voice_intent import AUDIO_OUTPUT_COMMANDS
+
+        profiles = {command: np.zeros((3, *voice_acoustic.SHAPE), dtype=np.int8)
+                    for command in AUDIO_OUTPUT_COMMANDS}
+        signature = (np.zeros(voice_acoustic.SHAPE, dtype=np.int8), 1200)
+        pair = ("audio a monitor", "audio a audifonos")
+
+        def resolve(distances, matches=pair):
+            with patch.object(voice_acoustic, "best_distance",
+                              side_effect=lambda _signature, samples: distances[id(samples)]):
+                return voice_acoustic.resolve_matches(signature, profiles, matches)
+
+        self.assertEqual(resolve({id(profiles["audio a monitor"]): 0.402,
+                                  id(profiles["audio a audifonos"]): 0.360}), "audio a audifonos")
+        self.assertIsNone(resolve({id(profiles["audio a monitor"]): 0.400,
+                                   id(profiles["audio a audifonos"]): 0.402}))
+        # «sí»/«no» y el micro nunca se desempatan por cercanía.
+        with patch.object(voice_acoustic, "best_distance", return_value=0.1):
+            self.assertIsNone(voice_acoustic.resolve_matches(signature, profiles, ("si", "no")))
 
     def test_close_can_be_recovered_after_a_pause_in_a_longer_clip(self):
         close = self.phrase(durations=(0.10, 0.10, 0.11, 0.10))
@@ -216,6 +259,149 @@ class AcousticVoiceTests(unittest.TestCase):
         load_transcriber.assert_called_once()
         self.assertEqual([call.args[1] for call in transcribe.call_args_list], [b"wake"])
 
+    def test_push_to_talk_matches_only_acoustic_profiles_on_release(self):
+        from contextlib import nullcontext
+        from core.voice_intent import DISCORD_CALL, PLAY_OPERA_MUSIC
+
+        class EndOfAudio(BaseException):
+            pass
+
+        class PassthroughChunks:
+            def __init__(self, *_args, **_kwargs):
+                self.parts = []
+
+            def feed(self, prepared, _rms):
+                self.parts.append(prepared)
+                return None
+
+            def reset(self):
+                self.parts.clear()
+
+        audio = Mock()
+        stream = Mock()
+        stream.read.side_effect = [(bytes(1600), False)] * 13 + [EndOfAudio()]
+        audio.RawInputStream.return_value = nullcontext(stream)
+        wake, push, received = Mock(), Mock(), Mock()
+        held = Mock(side_effect=[(1, state) for state in
+                                 (True, True, False, False, True, True, False, True, True, False, True, True, False)])
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.moonshine_asr.SpeechChunks", PassthroughChunks),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio") as compare_wake,
+            patch("core.moonshine_asr.load_transcriber") as load,
+            patch("core.moonshine_asr.transcribe") as transcribe,
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": False}),
+            patch.object(voice_acoustic, "recognize_command",
+                         side_effect=[DISCORD_CALL, f"{DISCORD_CALL} en juegos", PLAY_OPERA_MUSIC, None]) as recognize,
+            self.assertRaises(EndOfAudio),
+        ):
+            wake_word.listen_for_wake_word(
+                wake, received, Mock(), threading.Event(), music_titles=True, ai_active=lambda: True,
+                push_to_talk=held, on_push_to_talk=push,
+            )
+        wake.assert_not_called()
+        compare_wake.assert_not_called()
+        load.assert_not_called()
+        transcribe.assert_not_called()
+        self.assertEqual([call.args for call in push.call_args_list], [(False,), (True,), (False,), (False,)])
+        self.assertEqual([call.args[0] for call in received.call_args_list],
+                         [DISCORD_CALL, f"{DISCORD_CALL} en juegos", PLAY_OPERA_MUSIC, wake_word.PUSH_TO_TALK_MISSED])
+        self.assertEqual([len(call.args[0]) for call in recognize.call_args_list], [3200] * 4)
+
+    def test_push_to_talk_ignores_room_noise_around_the_trained_phrase(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        rng = np.random.default_rng(17)
+        command = "abre steam"
+        phrase = self.phrase()
+
+        def room_noise():
+            samples = rng.normal(0, 45, self.rate // 20)
+            return np.rint(samples).clip(-32768, 32767).astype("<i2").tobytes()
+
+        blocks = [phrase[start:start + 1600] for start in range(0, len(phrase) - 1599, 1600)]
+        audio = Mock()
+        stream = Mock()
+        stream.read.side_effect = ([(block, False) for block in [room_noise()] * 12 + blocks + [room_noise()] * 24]
+                                   + [(room_noise(), False), EndOfAudio()])
+        audio.RawInputStream.return_value = nullcontext(stream)
+        held = Mock(side_effect=[(1, True)] * (36 + len(blocks)) + [(1, False)])
+        received = Mock()
+
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.multiple(voice_acoustic,
+                                PROFILE_PATH=Path(folder) / "commands.json",
+                                LEGACY_PATH=Path(folder) / "legacy.npy"):
+                signature = voice_acoustic.command_signature(phrase, self.rate)
+                for _ in range(voice_acoustic.REQUIRED_SAMPLES):
+                    voice_acoustic.save_sample(command, signature)
+                with (
+                    patch.dict("sys.modules", {"sounddevice": audio}),
+                    patch("core.voice_profile.input_device", return_value=(None, {
+                        "default_samplerate": self.rate, "name": "Micrófono de prueba",
+                    })),
+                    patch("core.voice_profile.compare_wake_audio") as compare_wake,
+                    patch("core.moonshine_asr.load_transcriber"),
+                    patch("core.moonshine_asr.transcribe"),
+                    patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+                    self.assertRaises(EndOfAudio),
+                ):
+                    wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(), push_to_talk=held)
+
+        self.assertEqual([call.args[0] for call in received.call_args_list], [command])
+        compare_wake.assert_not_called()
+
+    def test_push_to_talk_starts_discord_dictation_with_an_acoustic_command(self):
+        from contextlib import nullcontext
+        from core.voice_intent import DISCORD_MUSIC_PROMPT, PLAY_DISCORD_TRACK
+
+        class EndOfAudio(BaseException):
+            pass
+
+        for hold_for_title in (False, True):
+            with self.subTest(hold_for_title=hold_for_title):
+                audio, stream, received = Mock(), Mock(), Mock()
+                audio.RawInputStream.return_value = nullcontext(stream)
+                states = [True, True, False] + ([True, False] if hold_for_title else [False])
+                stream.read.side_effect = [(bytes(1600), False)] * len(states) + [EndOfAudio()]
+                held = Mock(side_effect=[(1, state) for state in states])
+                heard = []
+
+                def transcribe_title(recognizer, _clip, _rate, **_options):
+                    heard.append((recognizer, received.call_args.args[0]))
+                    return "I Will Survive de Gloria Gaynor"
+
+                with (
+                    patch.dict("os.environ", {"ZERO_DISCORD_TITLE_LANGUAGE": "en"}),
+                    patch.dict("sys.modules", {"sounddevice": audio}),
+                    patch("core.voice_profile.input_device", return_value=(None, {
+                        "default_samplerate": self.rate, "name": "Micrófono de prueba",
+                    })),
+                    patch("core.voice_profile.compare_wake_audio") as compare_wake,
+                    patch("core.moonshine_asr.load_transcriber", side_effect=lambda quality: quality),
+                    patch("core.moonshine_asr.SpeechChunks") as chunks,
+                    patch("core.moonshine_asr.transcribe", side_effect=transcribe_title),
+                    patch.object(voice_acoustic, "recognize_command", return_value=DISCORD_MUSIC_PROMPT) as recognize,
+                    patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+                    self.assertRaises(EndOfAudio),
+                ):
+                    chunks.return_value.feed.return_value = b"title!"
+                    wake_word.listen_for_wake_word(
+                        Mock(), received, Mock(), threading.Event(), music_titles=True, push_to_talk=held,
+                    )
+                recognize.assert_called_once()
+                compare_wake.assert_not_called()
+                self.assertEqual(heard, [("medium_en", DISCORD_MUSIC_PROMPT)])
+                self.assertEqual([call.args[0] for call in received.call_args_list], [
+                    DISCORD_MUSIC_PROMPT, PLAY_DISCORD_TRACK + "I Will Survive de Gloria Gaynor",
+                ])
+
     def test_named_music_can_be_dictated_in_acoustic_only_mode(self):
         from contextlib import nullcontext
         from core.voice_intent import (
@@ -228,6 +414,10 @@ class AcousticVoiceTests(unittest.TestCase):
         audio, stream, received = Mock(), Mock(), Mock()
         audio.RawInputStream.return_value = nullcontext(stream)
         stream.read.side_effect = [(bytes(1600), False)] * 7 + [EndOfAudio()]
+        tiny_transcripts = iter((
+            "Oye cero", "Abre Discord", "Pon la canción Instant Crush de Daft Punk.",
+            "Siguiente canción.", "Pon la canción anterior.", "Reproduce la música.", "Abre YouTube Music.",
+        ))
         with (
             patch.dict("sys.modules", {"sounddevice": audio}),
             patch("core.voice_profile.input_device", return_value=(None, {
@@ -235,12 +425,10 @@ class AcousticVoiceTests(unittest.TestCase):
             })),
             patch("core.voice_profile.compare_wake_audio",
                   return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
-            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.load_transcriber", side_effect=lambda quality: quality),
             patch("core.moonshine_asr.SpeechChunks") as chunks,
-            patch("core.moonshine_asr.transcribe", side_effect=[
-                "Oye cero", "Abre Discord", "Pon la canción Instant Crush de Daft Punk.",
-                "Siguiente canción.", "Pon la canción anterior.", "Reproduce la música.", "Abre YouTube Music.",
-            ]),
+            patch("core.moonshine_asr.transcribe",
+                  side_effect=lambda model, *_args, **_kwargs: next(tiny_transcripts) if model == "tiny" else ""),
             patch.object(voice_acoustic, "recognize_command", return_value=None),
             patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
             self.assertRaises(EndOfAudio),
@@ -251,6 +439,163 @@ class AcousticVoiceTests(unittest.TestCase):
             PLAY_OPERA_TRACK + "Instant Crush de Daft Punk", NEXT_OPERA_TRACK, PREVIOUS_OPERA_TRACK,
             RESUME_OPERA_TRACK, SHOW_OPERA_TRACK,
         ])
+
+    def test_pon_musica_uses_the_other_transcriptions_after_an_acoustic_miss(self):
+        from contextlib import nullcontext
+        from core.voice_intent import AI_MODE_ON, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, received = Mock(), Mock(), Mock()
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 6 + [EndOfAudio()]
+        transcripts = {
+            ("tiny", b"wake"): "Oye cero",
+            ("tiny", b"missed"): "Cómo siga",
+            ("small", b"missed"): "Pon música",
+            ("base", b"empty"): "Ponme algo de música",
+            ("tiny", b"polite"): "Pon música, por favor.",
+            ("tiny", b"title"): "Pon la canción Instant Crush",
+            ("small", b"title"): "Pon música",
+            ("tiny", b"ai"): "Modo IA",
+        }
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio",
+                  return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
+            patch("core.moonshine_asr.load_transcriber", side_effect=lambda quality: quality),
+            patch("core.moonshine_asr.SpeechChunks") as chunks,
+            patch("core.moonshine_asr.transcribe",
+                  side_effect=lambda model, clip, *_args, **_kwargs: transcripts.get((model, clip), "")) as transcribe,
+            patch.object(voice_acoustic, "recognize_command", return_value=None),
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            chunks.return_value.feed.side_effect = [b"wake", b"missed", b"empty", b"polite", b"title", b"ai"]
+            wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(), music_titles=True)
+        self.assertEqual([call.args[0] for call in received.call_args_list], [
+            PLAY_OPERA_MUSIC, PLAY_OPERA_MUSIC, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK + "Instant Crush", AI_MODE_ON,
+        ])
+        self.assertEqual([call.args[0] for call in transcribe.call_args_list if call.args[1] == b"polite"], ["tiny"])
+
+    def test_discord_music_requires_an_acoustic_prompt_and_uses_one_spanish_model(self):
+        from contextlib import nullcontext
+        from core.voice_intent import CLOSE_POPUP, DISCORD_MUSIC_PROMPT, PLAY_DISCORD_TRACK
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, received = Mock(), Mock(), Mock()
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 6 + [EndOfAudio()]
+        transcripts = {
+            b"wake": "Oye Zero",
+            b"title!": "Instant Crush de Daft Punk",
+            b"inline": "Reproduce en Discord la canción Get Lucky",
+            b"close!": "Cierra",
+        }
+        with (
+            patch.dict("os.environ", {"ZERO_DISCORD_TITLE_LANGUAGE": "es"}),
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio",
+                  return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
+            patch("core.moonshine_asr.load_transcriber", side_effect=lambda quality: quality),
+            patch("core.moonshine_asr.SpeechChunks") as chunks,
+            patch("core.moonshine_asr.transcribe",
+                  side_effect=lambda _, clip, *_args, **_kwargs: transcripts[clip]) as transcribe,
+            patch.object(voice_acoustic, "recognize_command",
+                         side_effect=[DISCORD_MUSIC_PROMPT, None, DISCORD_MUSIC_PROMPT]),
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            chunks.return_value.feed.side_effect = [b"wake", b"trained", b"title!", b"inline", b"trained", b"close!"]
+            wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(), music_titles=True)
+        self.assertEqual([call.args[0] for call in received.call_args_list], [
+            DISCORD_MUSIC_PROMPT, PLAY_DISCORD_TRACK + "Instant Crush de Daft Punk",
+            DISCORD_MUSIC_PROMPT, CLOSE_POPUP,
+        ])
+        self.assertEqual([(call.args[0], call.args[1]) for call in transcribe.call_args_list], [
+            ("tiny", b"wake"), ("small", b"title!"), ("tiny", b"inline"), ("small", b"close!"),
+        ])
+
+    def test_words_distinguish_music_and_ai_in_acoustic_mode(self):
+        from contextlib import nullcontext
+        from core.voice_intent import AI_MODE_ON, PLAY_OPERA_MUSIC
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, received = Mock(), Mock(), Mock()
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 4 + [EndOfAudio()]
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio",
+                  return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.SpeechChunks") as chunks,
+            patch("core.moonshine_asr.transcribe", side_effect=["Oye Zero", "Pon música", "Modo IA", "Pon música"]),
+            patch.object(voice_acoustic, "recognize_command", side_effect=[None, PLAY_OPERA_MUSIC, AI_MODE_ON]),
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            chunks.return_value.feed.side_effect = [b"wake", b"ambiguous", b"false music", b"false ai"]
+            wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(),
+                                           music_titles=True, ai_active=lambda: True)
+        self.assertEqual([item.args[0] for item in received.call_args_list],
+                         [PLAY_OPERA_MUSIC, AI_MODE_ON, PLAY_OPERA_MUSIC])
+
+    def test_calibration_explains_the_transcription_of_a_music_or_ai_tie(self):
+        from core.voice_intent import AI_MODE_ON, PLAY_OPERA_MUSIC
+
+        probe = voice_profile.WakeDiagnostic()
+        probe.start("acoustic_test", target=PLAY_OPERA_MUSIC)
+        with patch.object(voice_acoustic, "matching_commands", return_value=(PLAY_OPERA_MUSIC, AI_MODE_ON)):
+            probe.acoustic_clip(self.phrase(), self.rate, confirm_music_or_ai=lambda *_: PLAY_OPERA_MUSIC)
+        self.assertEqual(probe.result[0], "detectada")
+        self.assertIn("Moonshine", probe.result[1])
+
+    def test_song_picker_accepts_calibrated_or_spoken_option_without_wake(self):
+        from contextlib import nullcontext
+        from core.voice_intent import CLOSE_POPUP, MUSIC_MORE, MUSIC_OPTIONS
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream = Mock(), Mock()
+        wake, ordinary_command, pick, transcription = Mock(), Mock(), Mock(), Mock(return_value="Opción tres.")
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 2 + [EndOfAudio()]
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.SpeechChunks") as chunks,
+            patch("core.moonshine_asr.transcribe", transcription),
+            patch.object(voice_acoustic, "recognize_command", side_effect=[MUSIC_OPTIONS[1], None]) as recognize,
+            self.assertRaises(EndOfAudio),
+        ):
+            chunks.return_value.feed.side_effect = [b"calibrated", b"transcribed"]
+            wake_word.listen_for_wake_word(wake, ordinary_command, Mock(), threading.Event(),
+                                           music_selection=lambda: (7, 3), on_music_choice=pick)
+        wake.assert_not_called()
+        ordinary_command.assert_not_called()
+        self.assertEqual([item.args for item in pick.call_args_list], [(7, 2), (7, 3)])
+        self.assertEqual(recognize.call_args_list[0].kwargs["choices"],
+                         MUSIC_OPTIONS[:3] + (MUSIC_MORE, CLOSE_POPUP))
+        transcription.assert_called_once()
 
     def test_listener_skips_transcription_on_command_match_and_keeps_text_fallback(self):
         from contextlib import nullcontext

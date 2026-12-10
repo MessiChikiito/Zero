@@ -8,9 +8,11 @@ pillow
 pyautogui
 pygetwindow
 playwright
+ytmusicapi>=1.11,<2
 python-docx
 pywinauto; sys_platform == "win32"
 pywin32; sys_platform == "win32"
+pywebview>=6.2.1,<6.3; sys_platform == "win32"
 pycaw==20260927; sys_platform == "win32"
 numpy
 opencv-python
