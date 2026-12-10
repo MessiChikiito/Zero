@@ -126,6 +126,10 @@ servidor no está corriendo, lo arranca solo (no necesitas abrir dos terminales)
 
 - **Enter** envía · **Shift+Enter** salto de línea.
 - **Ctrl+Alt+Z** oculta/muestra la ventana.
+- En Windows, busca la **Z de Zero** en el área de notificación, dentro de `^`
+  si está oculta. Un clic abre el chat. Con el botón derecho puedes abrir la
+  configuración, las secuencias TAS o salir de Zero. El icono también aparece
+  con `zero.bat --background`.
 - Cabecera: **pill CHAT/AGENT**, cámara (captura), medio círculo (transparencia),
   ⚙ (configuración), ⋮ (menú) y ✕ (cerrar).
 - Arrastra por el encabezado para moverla y por la esquina inferior derecha para redimensionar.
@@ -133,6 +137,9 @@ servidor no está corriendo, lo arranca solo (no necesitas abrir dos terminales)
 ### Configuración (⚙)
 
 El engranaje de la cabecera (también en el popup de voz) abre una sola ventana con:
+
+- **Ventanas** aplica la misma opacidad al chat, al panel de voz, a los demás
+  paneles y a sus desplegables.
 
 - **Registro**: activa o desactiva el registro de actividad (`logs/zero_ui.log`) y
   el de llamadas al modelo (`logs/zero_system.log`). La traza de voz («Voz [...]»)
@@ -534,7 +541,31 @@ necesitan 12000-15000 para incluir los primeros productos.
 
 ### Navegador controlado
 
-Todo lo que el usuario pide abrir o buscar usa **su Opera real**: `open_in_opera`
+En el menú de Zero o de su icono de bandeja, elige **Abrir navegador de Zero…**
+para abrir una ventana WebView2 de una sola página con su propio perfil. Las
+canciones elegidas en Zero se reproducen en esa ventana, que se inicia en segundo
+plano cuando hace falta. Al abrirla pasa al frente y aparece en la barra de
+tareas, así que también puedes volver a ella desde ahí o con Alt+Tab. Por voz,
+«Abre reproductor de música» y «Abre música» son la misma orden y la abren
+maximizada. La **X** oculta la ventana —la música sigue sonando y el navegador
+no aparece en la barra de tareas— y se vuelve a mostrar con esas órdenes o con
+**Abrir navegador de Zero…**. Para cerrarlo de verdad, detener la música y
+liberar WebView2, usa **Cerrar navegador de Zero**. Zero no carga el navegador al
+iniciar.
+
+El navegador guarda cookies y sesión en `%LOCALAPPDATA%\Zero\browser-profile`.
+Inicia sesión una vez en YouTube Music con tu cuenta de Google y seguirá
+abierta entre reinicios (sin anuncios). Si usas el Python de la Microsoft Store,
+Windows redirige esa carpeta al contenedor del paquete; la sesión se conserva
+igual mientras Zero se inicie con el mismo Python.
+
+Si la ventana desaparece sola al pedir música, revisa **RTSS / MSI Afterburner**:
+su hook `RTSSHooks64.dll` se inyecta en `msedgewebview2.exe` y hace crashear
+WebView2 (violación de acceso `0xc0000005`). Agrega `msedgewebview2.exe` a RTSS
+con **Application detection level: None** (perfil `EnableHooking = 0`, como los
+que RTSS ya trae para Chrome, Edge y Opera). No hace falta tocar Zero.
+
+Las órdenes generales para abrir destinos y buscar usan **tu Opera real**. `open_in_opera`
 lanza `opera.exe` con la URL (mismo perfil, mismas cookies, sin captchas) y
 `search_in_opera` hace lo mismo con la búsqueda y devuelve además los resultados
 encontrados. `open_url` y `open_browser_url` también delegan en Opera.
@@ -655,143 +686,16 @@ Si una petición local falla y se configuró el respaldo, Zero intenta
 `deepseek-flash`. La respuesta indica el modelo usado y si se activó el
 respaldo. Las capturas permanecen locales con la configuración de ejemplo.
 
-# 🚧 Hoja de Ruta Recomendada para ZERO
+## Estado y hoja de ruta
 
-Una vez que el servidor esté funcionando correctamente y los modelos respondan, se recomienda avanzar en el siguiente orden.
+Zero incluye un backend FastAPI con Ollama y DeepSeek, historial y memoria en
+SQLite, herramientas de escritorio y navegador, y un agente que ejecuta tareas
+y reporta su resultado. El overlay de Windows permite usar el chat, las órdenes
+de voz y las secuencias TAS.
 
-## Fase 1: Validación de la Base
-
-Objetivo: asegurar que la arquitectura funciona correctamente.
-
-Checklist:
-
-* [ ] El endpoint `/health` responde correctamente.
-* [ ] El endpoint `/models` muestra los modelos disponibles.
-* [ ] El endpoint `/chat` responde usando el modelo configurado.
-* [ ] SQLite crea y guarda conversaciones.
-* [ ] Los logs se generan correctamente.
-
-Cuando estos cinco puntos funcionen, la base del sistema puede considerarse estable.
-
----
-
-## Fase 2: Herramientas del Sistema
-
-Objetivo: permitir que Zero interactúe con el ordenador.
-
-Primeras herramientas recomendadas:
-
-### Lectura de archivos
-
-Permitir:
-
-* Leer archivos de texto.
-* Leer archivos JSON.
-* Leer archivos Markdown.
-
-### Exploración de carpetas
-
-Permitir:
-
-* Listar directorios.
-* Buscar archivos.
-* Obtener información básica de archivos.
-
-### Apertura de aplicaciones
-
-Permitir:
-
-* Abrir calculadora.
-* Abrir navegador.
-* Abrir programas conocidos.
-
-Estas herramientas deben registrarse dentro de `tools/system.py`.
-
----
-
-## Fase 3: Tool Calling
-
-Objetivo: permitir que el modelo decida cuándo usar herramientas.
-
-Flujo esperado:
-
-Usuario
-↓
-Modelo
-↓
-Solicitud de herramienta
-↓
-Ejecución local
-↓
-Resultado
-↓
-Modelo
-↓
-Respuesta final
-
-En esta etapa Zero deja de ser únicamente un chatbot y comienza a actuar como un asistente.
-
----
-
-## Fase 4: Memoria Avanzada
-
-Objetivo: mejorar la capacidad de recordar información.
-
-Posibles mejoras:
-
-* Resúmenes automáticos de conversaciones largas.
-* Memoria persistente por usuario.
-* Memoria semántica.
-* Búsqueda contextual.
-
-Todavía no es necesario implementar bases vectoriales.
-
-SQLite es suficiente para esta fase.
-
----
-
-## Fase 5: Agentes
-
-Objetivo: coordinar múltiples acciones automáticamente.
-
-Ejemplos:
-
-* Buscar archivos y analizarlos.
-* Leer carpetas completas.
-* Ejecutar secuencias de herramientas.
-* Automatizar tareas repetitivas.
-
-No implementar agentes antes de completar las fases anteriores.
-
----
-
-## Fase 6: MCP
-
-Objetivo: exponer herramientas mediante Model Context Protocol.
-
-Ventajas:
-
-* Compatibilidad con otros asistentes.
-* Arquitectura modular.
-* Integración futura con clientes externos.
-
-Implementar únicamente cuando la capa de herramientas esté consolidada.
-
----
-
-## Estado Actual del Proyecto
-
-Si ya funcionan:
-
-* FastAPI
-* SQLite
-* Ollama
-* DeepSeek
-* Router de modelos
-
-Entonces ZERO se encuentra aproximadamente en un 35–40% de la arquitectura prevista.
-
-La siguiente gran meta es implementar herramientas y tool calling.
+- Validar en Windows los flujos completos de voz, Discord, Opera y secuencias
+  TAS, incluidos los cambios de foco y la interrupción con F8.
+- Exponer herramientas mediante MCP si se necesitan clientes externos.
 
 ### Comandos de voz en Zero Chat
 
@@ -801,8 +705,10 @@ Por ejemplo, «Abre la calculadora», «Abre el bloc de notas», «Abre pintura�
 favoritos de Opera y carpetas conocidas. «Abre YouTube en Opera» elige el navegador.
 
 Moonshine Tiny Streaming reconoce el audio en español, localmente y en CPU.
-Los títulos de canciones se confirman además con los modelos Base y Small, que
-entienden mejor los nombres propios en inglés.
+Para música en Discord, el perfil acústico abre el dictado del título. Zero
+transcribe el título y el artista en español con Small Streaming. Puedes fijar
+inglés con `ZERO_DISCORD_TITLE_LANGUAGE=en`. Para YouTube Music también consulta
+Base y Small.
 La activación requiere que coincida el perfil acústico y que la transcripción lea una variante completa
 como «oye cero» u «hoy es cero». Las órdenes deben coincidir con una acción
 o un destino conocido. Si un nombre falla, prueba un alias como «crome».
@@ -842,6 +748,9 @@ Para adaptar la activación a tu voz, abre **Configuración → Calibración de 
 o ejecuta `zero.bat --calibrate`. Selecciona **Oye Zero**, pulsa **Grabar muestra**
 y di la frase cuando aparezca el aviso. Guarda al menos dos muestras. Zero
 conserva las firmas de activación y descarta las grabaciones originales.
+La lista de perfiles tiene buscador, filtro **Solo pendientes** y marca cada
+orden con «✓» si ya está entrenada o «·» si todavía le faltan muestras; **Intro**
+graba sobre la orden seleccionada.
 
 El modo acústico usa las frases que has entrenado. Puedes activar Moonshine como
 respaldo desde la misma pestaña. Para contestar por voz a «¿Juegos o Hablar?»,
@@ -869,6 +778,13 @@ pulsar teclas, escribir una línea de texto o añadir una espera. Para escribir 
 un campo, añade primero un clic en ese campo si la aplicación lo requiere.
 Reordena los pasos y usa **Probar paso** para comprobar uno solo.
 
+Si la aplicación tarda distinto cada vez, añade **Esperar un control** con su
+nombre exacto en Windows y un tiempo máximo. Zero sigue cuando encuentra un
+único control con ese nombre que esté visible y habilitado. Si la aplicación
+no expone el control a Windows, usa **Esperar una imagen** y marca el punto
+cuando muestre el estado esperado. Ambos pasos solo observan. Añade un clic
+aparte si lo necesitas. Si se agota el tiempo, Zero se detiene e indica el paso.
+
 Pulsa **Entrenar frase de voz** para abrir el perfil acústico de la secuencia
 que acabas de guardar. También puedes escribir `ejecuta tas <nombre>` en el chat. Al ejecutar,
 Zero intenta traer al frente la ventana guardada. Si Windows impide la activación,
@@ -877,6 +793,14 @@ no coincide con el control capturado, la secuencia se detiene.
 Las ventanas capturadas pueden cambiar de título mientras siguen abiertas.
 Para una secuencia antigua, vuelve a capturar la ventana una vez para habilitarlo.
 Pulsa **F8** para interrumpirla.
+
+**Atajo global.** En el campo **Atajo global (opcional)**, escribe una
+combinación como `Ctrl+Alt+M` y pulsa **Guardar**. Puedes usar Ctrl o Alt, añadir
+Shift y elegir una letra, un número o F1–F11, con F8 reservado para detener.
+Elige una combinación que esté libre en Windows y que tus pasos TAS no necesiten
+enviar a la aplicación. Suelta las teclas para iniciar la secuencia. El atajo
+funciona mientras Zero está abierto, incluso con el overlay oculto. Para quitarlo,
+borra el campo y guarda la secuencia.
 
 **TAS de Discord.** El editor específico para Discord sigue disponible desde
 **TAS de Discord…** en el menú del chat. Marca el icono de Los Papus y los nombres de Juegos y Hablar con

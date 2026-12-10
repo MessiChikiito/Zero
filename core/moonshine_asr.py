@@ -11,13 +11,19 @@ import numpy as np
 
 
 MODEL_LABEL = "Moonshine Tiny (es)"
-_ARCHES = {"tiny": "TINY_STREAMING", "small": "SMALL_STREAMING", "base": "BASE"}
+_MODELS = {
+    "tiny": ("es", "TINY_STREAMING"),
+    "small": ("es", "SMALL_STREAMING"),
+    "base": ("es", "BASE"),
+    "medium_en": ("en", "MEDIUM_STREAMING"),
+}
 
 
 def load_transcriber(quality: str = "tiny"):
     from moonshine_voice import ModelArch, Transcriber, get_model_for_language
 
-    directory, architecture = get_model_for_language("es", getattr(ModelArch, _ARCHES[quality]))
+    language, arch = _MODELS[quality]
+    directory, architecture = get_model_for_language(language, getattr(ModelArch, arch))
     return Transcriber(directory, architecture)
 
 
@@ -67,7 +73,16 @@ def prepare_wake_retry(pcm: bytes, rate: int) -> bytes | None:
 
 
 class SpeechChunks:
-    """Cierra una frase tras aproximadamente 350 ms de silencio."""
+    """Cierra una frase tras aproximadamente 350 ms de silencio.
+
+    Un fragmento demasiado corto puede ser la mitad de la frase («audio a» +
+    «audífonos»): se espera más silencio antes de darlo por terminado.
+    """
+
+    CLOSE_SILENCE = 0.35
+    SHORT_VOICED = 0.45
+    SHORT_CLOSE_SILENCE = 0.75
+    MAX_PHRASE = 5.0
 
     def __init__(self, rate: int, block: int, *, minimum_onset: float = 75.0):
         self.seconds_per_block = block / rate
@@ -111,7 +126,12 @@ class SpeechChunks:
             self.quiet = 0
         else:
             self.quiet += 1
-        if self.quiet * self.seconds_per_block < 0.35 and len(self.parts) * self.seconds_per_block < 5:
+        duration = len(self.parts) * self.seconds_per_block
+        silence = self.quiet * self.seconds_per_block
+        if silence < self.CLOSE_SILENCE and duration < self.MAX_PHRASE:
+            return None
+        if (self.voiced * self.seconds_per_block < self.SHORT_VOICED
+                and silence < self.SHORT_CLOSE_SILENCE and duration < self.MAX_PHRASE):
             return None
         clip = b"".join(self.parts) if self.voiced * self.seconds_per_block >= 0.10 else None
         self.reset()

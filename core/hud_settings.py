@@ -12,7 +12,7 @@ SLIDE_DIRECTIONS = ("right", "left", "up", "down", "fade")
 NUMERIC_LIMITS = {
     "x_pct": (0, 100), "y_pct": (0, 100),
     "padding_x": (0, 180), "padding_y": (0, 180),
-    "scale_pct": (60, 155), "opacity_pct": (25, 100),
+    "scale_pct": (60, 155),
     "tilt_pct": (-250, 250), "curve_pct": (0, 300),
     "edge_inset": (4, 42), "edge_width": (1, 6), "edge_glow": (0, 10), "edge_opacity": (15, 100),
     "slide_px": (0, 140), "enter_ms": (100, 1500), "exit_ms": (100, 1500), "result_ms": (1500, 15000),
@@ -27,7 +27,6 @@ class HudSettings:
     padding_x: int = 52
     padding_y: int = 36
     scale_pct: int = 100
-    opacity_pct: int = 100
     tilt_pct: int = 100
     curve_pct: int = 100
     show_figure: bool = True

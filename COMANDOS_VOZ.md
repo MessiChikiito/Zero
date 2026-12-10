@@ -6,11 +6,27 @@ El popup muestra **«Pídeme algo»** tras cinco segundos sin una orden. Si pasa
 otros cinco segundos sin una orden válida, se cierra. También puedes decir
 **«cerrar»** o pulsar la **X**. Una orden válida reinicia la espera.
 
+## Pulsar para hablar
+
+En **Configuración → Calibración de voz → Pulsar para hablar**, elige
+**Suprimir** (Delete), una tecla F1–F11 (excepto F8) o escribe una combinación
+como `Ctrl+Alt+M`. Pulsa **Guardar**. El atajo funciona con el chat oculto y
+Windows reserva la tecla para Zero. Usa **Desactivar** para liberarla.
+
+Mantén la tecla, di una orden entrenada y suéltala. Zero comprueba la orden
+solo con el perfil acústico grabado en **Calibrar voz**. Si Zero te ofrece
+opciones, mantén la tecla de nuevo para decir la respuesta entrenada.
+Para pedir una canción en Discord, mantén la tecla y di la frase entrenada
+«Pon en Discord la canción». Suelta la tecla y, cuando Zero pregunte cuál,
+di el título y el artista. También puedes mantener la tecla de nuevo para
+dictar el título. Para las preguntas abiertas, usa «Oye Zero» o el chat.
+
 ## Comandos y preguntas
 
 | Di | Qué sucede |
 | --- | --- |
 | «Abre Discord» | Abre Discord de escritorio. |
+| «Modo desconectado» | Pone tu presencia en **Invisible** en Discord y Steam. Repite la misma orden para volver a **En línea** si ambos ya están invisibles. |
 | «Discord», «Llamada disco», «Llamada de Discord», «Únete a la llamada» o «Métete a la llamada» | Pregunta «¿Juegos o Hablar?». Responde con el canal. |
 | «Llamada de Discord en Juegos» o «Métete a la llamada en Hablar» | Selecciona ese canal de Los Papus. |
 | «Abre una herramienta» | Pregunta por Calculadora, Bloc de notas o Paint. |
@@ -19,19 +35,27 @@ otros cinco segundos sin una orden válida, se cierra. También puedes decir
 | «¿Qué hora es?» o «Dime la hora» | Muestra la hora local. |
 | «¿Qué día es hoy?» o «¿Cuál es la fecha?» | Muestra la fecha local. |
 | «Explota» | Colapsa un núcleo estelar en el centro del monitor, lanza una onda de plasma y hace temblar brevemente la imagen. |
-| «Pon música» | Abre una pestaña nueva de YouTube Music en Opera e intenta reproducir la primera canción disponible en Inicio. |
-| «Pon la canción Instant Crush de Daft Punk» | Busca el título y el artista en YouTube Music y lo reproduce en una pestaña de tu ventana de Opera. |
-| «Pausa la música» | Pausa la canción que Zero abrió por título en YouTube Music. |
+| «Pon música» | Reanuda YouTube Music en el navegador de Zero o pone una canción al azar de la portada. |
+| «Pon la canción Instant Crush de Daft Punk» | Busca coincidencias y muestra un panel numerado para elegir cuál reproducir. |
+| «Siguiente» con el panel de canciones abierto | Muestra la siguiente página de resultados y reinicia los 30 s de dictado. |
+| «Cerrar» con el panel de canciones abierto | Quita la lista de canciones. |
+| «Pon en Discord la canción» | Pregunta el título y el artista. Al elegir un resultado, envía su enlace con `m!play` a `#general` de Los Papus. |
+| «Pausa la música» | Pausa YouTube Music en el navegador de Zero. |
 | «Reproduce la música» o «Reanuda la música» | Reanuda la canción desde donde quedó. |
 | «Siguiente canción» o «Canción anterior» | Cambia de pista en la cola de YouTube Music. |
-| «Abre reproductor de música» | Muestra la pestaña de YouTube Music en tu ventana de Opera para explorar Inicio o la cola a mano. |
+| «Abre reproductor de música», «Abre música» o «Abre Music» | Abre YouTube Music en el navegador de Zero, maximizado. |
 | «Abre Netflix» o «Abre Netflix con el perfil Messi» | Abre Netflix en Opera y selecciona el perfil Messi. |
 | «Log», «Abre el log» o «Abre los registros» | Abre el visor de registros de Zero con filtro y actualización automática. |
 | «Cerrar», «Cierra» o «Cierra el popup» | Cierra el popup de voz. |
 
-Para usar Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README.
+Para entrar o salir de llamadas de Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README.
 
 Si Zero muestra «Discord necesita el foco», cambia a Discord con Alt+Tab en un máximo de 12 segundos. Zero continúa con el canal que ya elegiste.
+
+Para cambiar la presencia, deja abiertos Discord y Steam con la sesión iniciada.
+Discord pasa brevemente al frente y Zero muestra el resultado de cada aplicación.
+También puedes escribir la orden en el chat. Para usar solo reconocimiento
+acústico, entrena la frase en **Calibrar voz → Zero → Presencia**.
 
 ## Multimedia y salida de audio
 
@@ -40,9 +64,22 @@ contenido seleccionado por Windows, sus datos y la portada cuando está
 disponible. También indica si está en pausa.
 
 «Cambia el audio al monitor», «pasa el sonido a los audífonos» y «audio a la
-PC» seleccionan las salidas que configures en `.env`. Usa sus nombres exactos
-en Windows para `ZERO_AUDIO_OUTPUT_MONITOR`, `ZERO_AUDIO_OUTPUT_HEADPHONES`
-y `ZERO_AUDIO_OUTPUT_PC`, respectivamente.
+PC» seleccionan las salidas que configures en `.env`. También acepta
+«pon el audio en los cascos», «manda el sonido a las bocinas», «audio a la
+pantalla» o «cambia a auriculares». Usa sus nombres exactos en Windows para
+`ZERO_AUDIO_OUTPUT_MONITOR`, `ZERO_AUDIO_OUTPUT_HEADPHONES` y
+`ZERO_AUDIO_OUTPUT_PC`; si el nombre se queda corto («LG FHD»), Zero lo
+empareja con la salida única que lo contenga.
+
+Cuando dos frases de audio se parecen, Zero elige la más cercana y lo anota en
+el log con las distancias. Si el nombre configurado no existe, el aviso lista
+las salidas activas para corregir el `.env`.
+
+## Calibrar la voz
+
+**Calibrar voz** tiene un buscador y un filtro **Solo pendientes**. Cada fila
+lleva «✓» si ya tiene las muestras necesarias y «·» si le faltan. Con
+**Intro** grabas sobre la orden seleccionada.
 
 ## Modo IA bajo demanda
 
@@ -59,22 +96,52 @@ pueden añadir nombres de ejecutables de juegos con `ZERO_AI_GAME_PROCESSES`.
 
 ## Control de YouTube Music
 
-El control por título usa una extensión que se conecta con Zero y reproduce en
-una pestaña de **tu propia ventana de Opera**, así que conserva tus sesiones,
-historial y listas. Para instalarla una sola vez, abre **Zero → Calibrar voz** y
-pulsa **Instalar en Opera**: se abre la carpeta de la extensión. Entra en
-`opera://extensions`, activa **Modo de desarrollador**, pulsa **Cargar
-descomprimida** y elige esa carpeta. Si Zero actualiza la extensión, pulsa
-**Recargar** en su tarjeta.
+Pide un título y elige una de las opciones numeradas con su portada. Al
+aparecer el panel, di «opción uno», «opción dos», etc. Zero escucha esa
+elección durante 30 segundos y cierra la lista al vencer el plazo. El panel de voz queda encima de la lista (mismo
+ancho y misma pantalla que el cuadro) para que veas cuándo está escuchando.
+También puedes escribir «opción dos» en el chat de Zero. En **Calibrar voz →
+Música → Elegir canción**, graba tres muestras de cada opción que quieras
+entrenar.
 
-Las órdenes de pausa, reanudar y cambiar de canción usan la extensión cuando
-identifica una sesión activa en la pestaña. En los demás casos, Zero envía a
-Windows la tecla multimedia correspondiente para que la reciba la sesión que
-Windows tenga seleccionada, incluido el Reproductor lateral de Opera. En esta
-ruta, pausa y reanudar comparten la tecla que alterna los dos estados.
+Si ninguna de las seis canciones es la que buscas, di «siguiente» (o escríbelo
+en el chat) para ver la siguiente página. Cada «siguiente» reinicia los 30
+segundos de dictado. Di «cerrar» para quitar la lista. «Siguiente» se calibra
+en la misma pantalla que las opciones. Si no aparece ninguna, usa el botón
+**Cerrar** del panel.
 
-Si el título se entiende mal, Zero lo vuelve a reconocer con un segundo modelo
-antes de darse por vencido; por eso a veces tarda unos segundos de más.
+Zero reproduce la pista elegida en **Zero · Navegador**. Si la ventana está
+cerrada, se inicia en segundo plano al elegir la pista. Di «Abre reproductor de
+música» (o «Abre música», es la misma orden) para verla maximizada y al frente
+en la barra de tareas; **Abrir navegador de Zero…** en el menú hace lo mismo.
+La **X** oculta la ventana: la música sigue sonando y el navegador no aparece en
+la barra de tareas. Vuelve a abrirla con esas mismas órdenes. Para cerrarla de
+verdad y liberar WebView2, usa **Cerrar navegador de Zero** en el menú.
+
+«Pon música» reanuda lo que estuviera sonando; si no hay nada cargado, elige
+una canción al azar entre las de la portada de YouTube Music y la confirma.
+
+Para usar Jockie Music, di la frase entrenada «Pon en Discord la canción» y
+espera la pregunta antes de dictar el título. En el chat puedes escribir la
+orden y el título juntos. La selección envía `m!play` con el enlace de la pista
+desde tu cuenta en el chat de **Los Papus → #general**. Únete a la llamada donde
+quieres escuchar la canción. Zero comprueba el canal y el texto del comando
+antes de enviarlo. Discord toma el foco para escribir y enviar el comando.
+Zero lo devuelve a la ventana anterior enseguida y verifica la publicación
+en segundo plano.
+
+En **Calibrar voz → Discord → Música → Pon en Discord la canción**, graba
+tres muestras de «Pon en Discord la canción», sin añadir un título. Puedes
+probar el reconocimiento desde esa pantalla. Zero abre el dictado con el
+perfil acústico. Para el título y el artista usa Moonshine Small Streaming
+en español. Puedes seleccionar inglés con `ZERO_DISCORD_TITLE_LANGUAGE=en`
+en `.env` y reiniciar Zero.
+
+Moonshine transcribe los títulos de las canciones y admite órdenes con títulos
+distintos sin entrenamiento previo. También distingue «Pon música» de «Modo IA»
+por las palabras si las plantillas acústicas se cruzan. Puedes entrenar «Pon
+música», pausa, reanudación, siguiente, anterior y apertura del reproductor en
+**Calibrar voz → Música → YouTube Music**.
 
 ## Abrir destinos
 
@@ -153,8 +220,8 @@ pulsa **Añadir orden**, elige una del catálogo o escribe una orden que Zero
 entienda. Pulsa **Grabar muestra** tres veces y di la misma frase corta en
 cada toma. Por ejemplo, puedes asociar «pon música» a «abre Spotify».
 Para «Explota», el perfil ya aparece en **Zero → Explota**.
-Para las órdenes de Opera, graba las muestras en **Opera → Pon música** y **Opera → Abrir Netflix · Messi**.
-Los controles del reproductor por título se calibran en **Opera → YouTube Music**.
+Calibra «Abre Netflix con el perfil Messi» en **Opera → Abrir Netflix · Messi**.
+Los controles del reproductor se calibran en **Música → YouTube Music**.
 
 **Probar reconocimiento** comprueba el audio del perfil seleccionado sin
 ejecutar la orden. En **Muestras guardadas** puedes elegir una toma o el

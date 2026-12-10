@@ -49,8 +49,10 @@ class SpeechChunksTests(unittest.TestCase):
         for _ in range(8):
             chunks.feed(b"speech", 750)
         result = None
-        for _ in range(7):
+        for _ in range(15):
             result = chunks.feed(b"fan", 220)
+            if result is not None:
+                break
         self.assertIn(b"speech" * 8, result)
 
     def test_silence_does_not_emit_and_short_pause_keeps_words_together(self):
@@ -60,9 +62,29 @@ class SpeechChunksTests(unittest.TestCase):
         for level, marker in ((500, b"first"), (500, b"word"), (0, b"pause"), (700, b"second")):
             self.assertIsNone(chunks.feed(marker, level))
         result = None
-        for _ in range(7):
+        for _ in range(15):
             result = chunks.feed(b"quiet", 0)
         self.assertIn(b"firstwordpausesecond", result)
+
+    def test_a_short_fragment_waits_for_the_rest_of_the_phrase(self):
+        chunks = SpeechChunks(rate=16000, block=800)
+        for _ in range(10):
+            chunks.feed(b"quiet", 0)
+        # «audio a» (250 ms) y una pausa de 400 ms que antes cortaba la frase.
+        for marker in range(5):
+            self.assertIsNone(chunks.feed(b"audio-a", 700))
+        for _ in range(8):
+            self.assertIsNone(chunks.feed(b"pause", 0))
+        self.assertTrue(chunks.parts, "el fragmento corto no debe cerrarse")
+        for _ in range(6):
+            self.assertIsNone(chunks.feed(b"audifonos", 800))
+        result = None
+        for _ in range(20):
+            result = chunks.feed(b"quiet", 0)
+            if result is not None:
+                break
+        self.assertIn(b"audifonos", result)
+        self.assertIn(b"audio-a", result)
 
     def test_single_transient_is_not_transcribed(self):
         chunks = SpeechChunks(rate=16000, block=800)

@@ -88,8 +88,11 @@ def style_caption(window):
 
 
 def style_editor(window, primary):
+    from core.app_settings import apply_panel_opacity
+
     editor_theme(window)
     style_caption(window)
+    apply_panel_opacity(window)
     window.configure(bg=BG)
     styles = {
         "TFrame", "TLabel", "TButton", "TEntry", "TCombobox", "TNotebook",
@@ -105,4 +108,26 @@ def style_editor(window, primary):
             widget.configure(style=f"Zero.{kind}")
         elif kind == "TScrollbar":
             widget.configure(style="Zero.Vertical.TScrollbar")
+        if kind == "TCombobox":
+            apply_dropdown_opacity(widget)
         children.extend(widget.winfo_children())
+
+
+def apply_dropdown_opacity(combobox):
+    from core.app_settings import window_opacity
+
+    path = combobox.tk.call("ttk::combobox::PopdownWindow", combobox)
+    combobox.tk.call("wm", "attributes", path, "-alpha", window_opacity())
+
+
+def refresh_window_opacity(root):
+    from core.app_settings import apply_panel_opacity
+
+    widgets = [root]
+    while widgets:
+        widget = widgets.pop()
+        if getattr(widget, "_zero_panel_opacity", False):
+            apply_panel_opacity(widget)
+        if widget.winfo_class() == "TCombobox":
+            apply_dropdown_opacity(widget)
+        widgets.extend(widget.winfo_children())

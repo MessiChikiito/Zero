@@ -13,9 +13,11 @@ from core.ui_theme import ACCENT, BG, BORDER, DISPLAY_FONT, SURFACE, TEXT
 
 
 class TASEditor:
-    def __init__(self, root, execute, open_voice):
+    def __init__(self, root, execute, open_voice, hotkeys=None):
         self.execute = execute
         self.open_voice = open_voice
+        self.hotkeys = hotkeys
+        self.bind_hotkey = hotkeys.change if hotkeys else None
         self.sequence_id = None
         self.target = None
         self.steps = []
@@ -36,7 +38,7 @@ class TASEditor:
         ttk.Label(panel, text="Secuencias TAS", font=(DISPLAY_FONT, 25)).grid(
             row=0, column=0, columnspan=2, sticky="w",
         )
-        ttk.Label(panel, text="Una secuencia repite pasos en una ventana. Puedes activarla por chat o por voz.").grid(
+        ttk.Label(panel, text="Ejecuta secuencias por chat, voz o con un atajo global.").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 16),
         )
 
@@ -61,6 +63,7 @@ class TASEditor:
         body.columnconfigure(0, weight=1)
         body.rowconfigure(3, weight=1)
         self.name = tk.StringVar()
+        self.hotkey = tk.StringVar()
         self.target_label = tk.StringVar()
         self.status = tk.StringVar()
         row = ttk.Frame(body)
@@ -84,7 +87,7 @@ class TASEditor:
         self.timeline.heading("type", text="Acción")
         self.timeline.heading("detail", text="Detalle")
         self.timeline.column("#0", width=38, stretch=False, anchor="center")
-        self.timeline.column("type", width=82, stretch=False)
+        self.timeline.column("type", width=112, stretch=False)
         self.timeline.column("detail", width=220)
         self.timeline.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(timeline, command=self.timeline.yview)
@@ -113,6 +116,13 @@ class TASEditor:
         ttk.Button(row, text="Entrenar frase de voz…", command=self._voice).grid(row=1, column=0, sticky="w", pady=(4, 0))
         ttk.Button(row, text="Ejecutar todo", command=self._run).grid(row=0, column=1, sticky="e")
         ttk.Button(row, text="Probar paso", command=self._test_step).grid(row=1, column=1, sticky="e", pady=(4, 0))
+
+        row = ttk.Frame(body)
+        row.grid(row=7, column=0, sticky="ew", pady=(12, 0))
+        ttk.Label(row, text="Atajo global (opcional)").pack(side="left", padx=(0, 8))
+        ttk.Entry(row, textvariable=self.hotkey, width=17).pack(side="left")
+        ttk.Label(row, text="Ej. Ctrl+Alt+M").pack(side="left", padx=(8, 0))
+        self.hotkey.trace_add("write", lambda *_: self._change())
 
         ttk.Separator(panel).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(14, 8))
         ttk.Label(panel, textvariable=self.status, wraplength=730).grid(
@@ -166,6 +176,8 @@ class TASEditor:
     def _load(self, key=None, data=None):
         self.sequence_id = key
         self.name.set(data["name"] if data else "")
+        hotkey = data.get("hotkey", "") if data else ""
+        self.hotkey.set(hotkey)
         self.target = data["window"] if data else None
         self.steps = list(data["steps"]) if data else []
         self._show_target()
@@ -173,6 +185,8 @@ class TASEditor:
         self.dirty = False
         self.status.set("Pulsa F8 para detener la secuencia." if data else
                         "Pon un nombre, captura la ventana de destino y añade el primer paso.")
+        if hotkey and self.hotkeys and not self.hotkeys.active(key, hotkey):
+            self.status.set(f"{hotkey} no está activo. Cámbialo o pulsa Guardar para volver a intentarlo.")
 
     def _new(self):
         if self._may_discard():
@@ -185,7 +199,7 @@ class TASEditor:
         ):
             return
         try:
-            tas.delete_sequence(self.sequence_id)
+            tas.delete_sequence(self.sequence_id, bind_hotkey=self.bind_hotkey)
         except (OSError, ValueError) as exc:
             self.status.set(str(exc))
         else:
@@ -218,7 +232,7 @@ class TASEditor:
 
     def _capture_target(self):
         if self.steps and self.target and not messagebox.askyesno(
-            "Cambiar destino", "Si eliges otra ventana, se quitarán los clics de la anterior.",
+            "Cambiar destino", "Si eliges otra ventana, se quitarán los clics y las esperas por condición.",
             parent=self.window,
         ):
             return
@@ -229,7 +243,8 @@ class TASEditor:
                 same_window = (old_identity == target.get("identity") if old_identity
                                else self.target["title"] == target["title"])
                 if not same_window or self.target["exe"].casefold() != target["exe"].casefold():
-                    self.steps = [step for step in self.steps if step["kind"] != "click"]
+                    self.steps = [step for step in self.steps if step["kind"] not in
+                                  {"click", "wait_control", "wait_visual"}]
                     self._refresh_steps()
             self.target = target
             self._show_target()
@@ -256,6 +271,11 @@ class TASEditor:
             detail = f"Presionar {step['keys'].upper()}."
         elif step["kind"] == "text":
             detail = f"Escribir «{self._text_preview(step['text'])}» en el campo activo."
+        elif step["kind"] == "wait_control":
+            detail = f"Esperar hasta {step['timeout']:g} s a que «{step['name']}» esté visible y habilitado."
+        elif step["kind"] == "wait_visual":
+            point = step["point"]
+            detail = f"Esperar hasta {step['timeout']:g} s a que coincida la imagen en X {point['x']}, Y {point['y']}."
         else:
             detail = f"Esperar {step['seconds']:g} segundos."
         self.preview.set(f"Paso {index + 1}: {detail}")
@@ -277,6 +297,11 @@ class TASEditor:
                 label, detail = "Teclas", step["keys"].upper()
             elif kind == "text":
                 label, detail = "Texto", self._text_preview(step["text"])
+            elif kind == "wait_control":
+                label, detail = "Esperar control", f"{step['name']} · Máx. {step['timeout']:g} s"
+            elif kind == "wait_visual":
+                point = step["point"]
+                label, detail = "Esperar imagen", f"X {point['x']} · Y {point['y']} · Máx. {step['timeout']:g} s"
             else:
                 label, detail = "Espera", f"{step['seconds']:g} s"
             self.timeline.insert("", "end", str(index), text=str(index + 1), values=(label, detail))
@@ -313,7 +338,9 @@ class TASEditor:
             "Clic por coordenadas": "click",
             "Pulsar teclas": "key",
             "Escribir texto": "text",
-            "Esperar": "wait",
+            "Esperar tiempo fijo": "wait",
+            "Esperar un control": "wait_control",
+            "Esperar una imagen": "wait_visual",
         }
         hints = {
             "cursor": "Activa la ventana y deja el cursor sobre el control. Zero guardará el punto sin pulsarlo.",
@@ -321,6 +348,8 @@ class TASEditor:
             "key": "Escribe una tecla o un atajo. Por ejemplo: Ctrl+S, Enter o Tab.",
             "text": "Zero escribirá esta línea en el campo activo. Añade un clic antes si necesitas seleccionar el campo.",
             "wait": "Indica cuántos segundos debe esperar Zero antes del paso siguiente.",
+            "wait_control": "Zero sigue cuando encuentre un único control de Windows con ese nombre, visible y habilitado.",
+            "wait_visual": "Marca un punto de la ventana cuando se vea como debe verse para continuar. Zero solo observará ese punto.",
         }
         dialog = tk.Toplevel(self.window)
         dialog.title("Zero · Editar paso" if step else "Zero · Añadir paso")
@@ -358,13 +387,16 @@ class TASEditor:
             value.set({
                 "click": str(point.get("x", "")), "key": step.get("keys", ""),
                 "text": step.get("text", ""), "wait": str(step.get("seconds", 0.5)),
+                "wait_control": step.get("name", ""), "wait_visual": str(step.get("timeout", 10)),
             }.get(kind, ""))
-            extra.set(str(point.get("y", "")))
+            extra.set(str(step.get("timeout", 10) if kind == "wait_control" else point.get("y", "")))
             if kind != "cursor":
-                label_one.configure(text={"click": "X", "key": "Teclas", "text": "Texto", "wait": "Segundos"}[kind])
+                label_one.configure(text={"click": "X", "key": "Teclas", "text": "Texto", "wait": "Segundos",
+                                          "wait_control": "Nombre", "wait_visual": "Máx. (s)"}[kind])
                 label_one.grid(row=0, column=0, sticky="w", padx=(0, 6))
                 first.grid(row=0, column=1, sticky="ew")
-                if kind == "click":
+                if kind in {"click", "wait_control"}:
+                    label_two.configure(text="Y" if kind == "click" else "Máx. (s)")
                     label_two.grid(row=0, column=2, padx=(8, 6))
                     second.grid(row=0, column=3)
                 if _event is not None:
@@ -387,12 +419,21 @@ class TASEditor:
                 self._mark_click(index, coordinates)
                 return
             try:
-                if kind == "wait":
+                if kind in {"wait", "wait_control", "wait_visual"}:
                     try:
-                        seconds = float(value.get().replace(",", "."))
+                        seconds = float((extra if kind == "wait_control" else value).get().replace(",", "."))
                     except ValueError:
                         raise ValueError("Escribe los segundos como número. Por ejemplo, 0,5.") from None
-                    data = {"kind": kind, "seconds": seconds}
+                    if kind in {"wait_visual", "wait_control"} and self.target is None:
+                        raise ValueError("Captura primero la ventana de destino en el editor.")
+                    if kind == "wait_visual":
+                        if not 0.1 <= seconds <= 60:
+                            raise ValueError("El tiempo máximo debe estar entre 0,1 y 60 segundos.")
+                        dialog.destroy()
+                        self._mark_click(index, None, timeout=seconds)
+                        return
+                    data = ({"kind": kind, "seconds": seconds} if kind == "wait"
+                            else {"kind": kind, "timeout": seconds, "name": value.get()})
                 elif kind == "key":
                     data = {"kind": kind, "keys": value.get()}
                 else:
@@ -416,12 +457,21 @@ class TASEditor:
         dialog.grab_set()
         picker.focus_set()
 
-    def _mark_click(self, index, coordinates):
+    def _mark_click(self, index, coordinates, *, timeout=None):
         target = self.target
         prompt = ("Tras aceptar, activa la ventana de destino. Se comprobarán las coordenadas en 3 segundos."
                   if coordinates is not None else
                   "Tras aceptar, activa la ventana y deja el puntero sobre el objetivo. No hagas clic.")
-        self._capture_after(prompt, lambda: tas.capture_click(target, coordinates),
+        if timeout is not None:
+            prompt = "Tras aceptar, activa la ventana y deja el puntero sobre la imagen que Zero deberá esperar."
+
+        def capture():
+            step = tas.capture_click(target, coordinates)
+            if timeout is not None:
+                step = tas.validate_step({"kind": "wait_visual", "point": step["point"], "timeout": timeout})
+            return step
+
+        self._capture_after(prompt, capture,
                             lambda step: self._set_step(step, index))
 
     def _edit(self):
@@ -451,14 +501,16 @@ class TASEditor:
     def _save(self):
         try:
             self.sequence_id = tas.save_sequence({
-                "name": self.name.get(), "window": self.target, "steps": self.steps,
-            }, self.sequence_id)
+                "name": self.name.get(), "window": self.target, "steps": self.steps, "hotkey": self.hotkey.get(),
+            }, self.sequence_id, bind_hotkey=self.bind_hotkey)
         except (OSError, ValueError) as exc:
             self.status.set(str(exc))
             return False
-        self.dirty = False
         self._refresh_library()
-        self.status.set("Secuencia guardada.")
+        hotkey = self.saved.get(self.sequence_id, {}).get("hotkey", "")
+        self.hotkey.set(hotkey)
+        self.dirty = False
+        self.status.set(f"Secuencia guardada. Pulsa {hotkey} para ejecutarla." if hotkey else "Secuencia guardada.")
         return True
 
     def _voice(self):
@@ -487,6 +539,9 @@ class TASEditor:
         self.window.withdraw()
         progress_window = tk.Toplevel(self.window)
         progress_window.title("Zero · TAS")
+        from core.app_settings import apply_panel_opacity
+
+        apply_panel_opacity(progress_window)
         progress_window.attributes("-topmost", True)
         progress_window.protocol("WM_DELETE_WINDOW", progress_window.withdraw)
         progress_window.geometry(f"+{max(0, progress_window.winfo_screenwidth() - 300)}+40")

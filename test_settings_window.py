@@ -41,6 +41,77 @@ class SettingsWindowTests(unittest.TestCase):
         window._toggle_log()
         self.assertTrue(app_settings.read_settings()["log_enabled"])
 
+    def test_one_opacity_applies_to_chat_voice_panel_and_dropdowns(self):
+        from core.hud_settings import HudSettings
+
+        self.root.deiconify()
+        anchor = tk.Button(self.root, text="Opciones")
+        anchor.pack()
+        menu = tk.Menu(anchor, tearoff=False)
+        action = mock.Mock()
+        menu.add_command(label="Acción", command=action)
+        voice_popup = zero_chat.VoicePopup(self.root)
+        voice_popup.show(HudSettings(motion=False, show_edges=False))
+        chat = mock.Mock(root=self.root, _root_pose=None, voice_popup=voice_popup)
+        window = zero_chat.SettingsWindow(self.root, on_opacity=lambda: zero_chat.ZeroChat._apply_window_opacity(chat))
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(window.tabs.tabs()[-1])
+        self.root.update()
+        panel = window.window.nametowidget(window.tabs.select())
+        row = next(widget for widget in panel.winfo_children() if widget.winfo_class() == "TFrame")
+        scale = next(widget for widget in row.winfo_children() if widget.winfo_class() == "TScale")
+        scale.set(72)
+        next(widget for widget in panel.winfo_children() if widget.winfo_class() == "TButton").invoke()
+        self.root.update()
+
+        self.assertEqual(app_settings.window_opacity(), 0.72)
+        self.assertAlmostEqual(self.root.attributes("-alpha"), 0.72, delta=0.005)
+        self.assertAlmostEqual(voice_popup.window.attributes("-alpha"), 0.72, delta=0.005)
+        self.assertAlmostEqual(window.window.attributes("-alpha"), 0.72, delta=0.005)
+        window.tabs.select(window.voice_tab)
+        self.root.update()
+        combo = window.command
+        combo.tk.call("ttk::combobox::Post", combo)
+        self.root.update()
+        popdown = combo.tk.call("ttk::combobox::PopdownWindow", combo)
+        self.assertAlmostEqual(float(combo.tk.call("wm", "attributes", popdown, "-alpha")), 0.72, delta=0.005)
+        combo.tk.call("ttk::combobox::Unpost", combo)
+
+        zero_chat.show_menu_dropdown(anchor, menu)
+        self.root.update()
+        popup = anchor._zero_menu_popup
+        self.assertAlmostEqual(popup.attributes("-alpha"), 0.72, delta=0.005)
+        popup.winfo_children()[0].winfo_children()[0].invoke()
+        action.assert_called_once()
+
+    def test_push_to_talk_settings_save_and_disable_a_global_key(self):
+        from core.tas_hotkeys import PUSH_TO_TALK_ID
+
+        chat = mock.Mock()
+        chat._tas_hotkeys.change = mock.MagicMock()
+        window = zero_chat.SettingsWindow(
+            self.root, on_push_to_talk=lambda key: zero_chat.ZeroChat._save_push_to_talk(chat, key),
+        )
+        self.addCleanup(window.window.destroy)
+        buttons = {button.cget("text"): button for button in window.push_to_talk.master.winfo_children()
+                   if button.winfo_class() == "TButton"}
+        self.assertIn("Suprimir", window.push_to_talk["values"])
+        window.push_to_talk.set("delete")
+        buttons["Guardar"].invoke()
+        self.assertEqual(window.push_to_talk.get(), "Suprimir")
+        self.assertEqual(voice_settings.read_settings()["push_to_talk"], "Suprimir")
+        chat._tas_hotkeys.change.assert_called_once_with(PUSH_TO_TALK_ID, "Suprimir")
+
+        window.push_to_talk.set("F8")
+        buttons["Guardar"].invoke()
+        self.assertEqual(voice_settings.read_settings()["push_to_talk"], "Suprimir")
+        self.assertIn("excepto F8", window.status.get())
+
+        buttons["Desactivar"].invoke()
+        self.assertEqual(window.push_to_talk.get(), "")
+        self.assertEqual(voice_settings.read_settings()["push_to_talk"], "")
+        chat._tas_hotkeys.change.assert_called_with(PUSH_TO_TALK_ID, "")
+
     def test_animation_picker_applies_and_persists_each_available_style(self):
         from core.voice_animation import STYLES
 

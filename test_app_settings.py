@@ -43,6 +43,15 @@ class AppSettingsTests(unittest.TestCase):
         self.path.write_text("{roto", encoding="utf-8")
         self.assertTrue(app_settings.activity_log_enabled())
 
+    def test_window_opacity_uses_the_previous_chat_value_and_saves_one_percentage(self):
+        self.assertEqual(app_settings.window_opacity(), 0.88)
+        self.path.write_text('{"window_opacity": {"chat": 70, "panels": 62}}', encoding="utf-8")
+        self.assertEqual(app_settings.window_opacity(), 0.70)
+        app_settings.save_settings({"log_enabled": False})
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["window_opacity"], 70)
+        app_settings.save_settings({"window_opacity": 10})
+        self.assertEqual(app_settings.window_opacity(), 0.88)
+
     def test_only_booleans_are_accepted(self):
         self.path.write_text(json.dumps({"log_enabled": "si"}), encoding="utf-8")
         self.assertTrue(app_settings.activity_log_enabled())

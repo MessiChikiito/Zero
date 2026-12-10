@@ -334,10 +334,11 @@ class VoicePopupTests(unittest.TestCase):
 
     def test_custom_layout_controls_monitor_position_and_overlays(self):
         layout = HudSettings(monitor="primary", x_pct=0, y_pct=100, padding_x=12, padding_y=20,
-                             scale_pct=125, opacity_pct=58, show_edges=False, show_figure=False, motion=False)
+                             scale_pct=125, show_edges=False, show_figure=False, motion=False)
         bounds = (0, 0, 1680, 1050)
         popup = VoicePopup(self.root)
-        with patch("zero_chat.monitor_bounds", return_value=bounds) as find_monitor:
+        with (patch("zero_chat.monitor_bounds", return_value=bounds) as find_monitor,
+              patch("zero_chat.window_opacity", return_value=0.58)):
             popup.show(layout)
         self.root.update()
         find_monitor.assert_called_once_with(popup.window, "primary")
@@ -458,3 +459,89 @@ class VoicePopupTests(unittest.TestCase):
             self.assertEqual((popup._offset, popup._alpha), (17, 0.42))
         self.assertEqual(popup._view._caption_text[0], "Escuchando")
         self.assertIsNotNone(popup._pulse_job)
+
+    def test_next_and_close_commands_act_on_the_song_list(self):
+        from core.voice_intent import CLOSE_POPUP, MUSIC_MORE
+
+        chat = ZeroChat.__new__(ZeroChat)
+        chat._ai_hud_pending = False
+        chat.accept_voice_command = True
+        chat.busy = False
+        chat.pending_voice_command = None
+        chat.voice_popup = Mock()
+        chat.voice_popup._media_active = False
+        chat.voice_popup.explosion_active = False
+        chat._music_picker = Mock()
+        chat._music_results = (Mock(),)
+        chat._music_next_page = Mock()
+        chat._close_music_picker = Mock()
+
+        with patch("zero_chat.log"):
+            chat._on_voice_command(MUSIC_MORE)
+            chat._music_next_page.assert_called_once_with()
+            chat._on_voice_command(CLOSE_POPUP)
+        chat._close_music_picker.assert_called_once_with()
+        chat.voice_popup.hide.assert_not_called()
+
+    def test_music_picker_closes_when_its_timer_expires(self):
+        chat = ZeroChat.__new__(ZeroChat)
+        chat._music_hud_job = "timer"
+        chat._music_picker = Mock()
+        chat._close_music_picker = Mock()
+
+        chat._music_hud_idle()
+
+        chat._close_music_picker.assert_called_once_with()
+        self.assertIsNone(chat._music_hud_job)
+
+    def test_next_page_restarts_the_thirty_second_window(self):
+        import time
+
+        from core.music_search import Song
+
+        chat = ZeroChat.__new__(ZeroChat)
+        chat._music_results = tuple(Song(f"khnokW3Mw{index:02d}", f"Canción {index}", "Artista")
+                                    for index in range(12))
+        chat._music_page = 0
+        chat._music_picker = Mock()
+        chat._show_music_page = Mock()
+        chat._show_music_hud = Mock()
+        chat._music_listen_until = 0.0
+
+        with patch("zero_chat.sound"):
+            chat._music_next_page()
+
+        self.assertEqual(chat._music_page, 1)
+        self.assertGreater(chat._music_listen_until, time.monotonic())
+        chat._show_music_page.assert_called_once_with()
+        self.assertIn("Página 2 de 2", chat._show_music_hud.call_args.args[0])
+
+    def test_typed_next_and_close_act_on_the_song_list(self):
+        chat = ZeroChat.__new__(ZeroChat)
+        chat.busy = False
+        chat._placeholder_active = False
+        chat.entry = Mock()
+        chat.entry.get.return_value = "siguiente"
+        chat._music_picker = Mock()
+        chat._music_next_page = Mock()
+        chat._close_music_picker = Mock()
+        chat._append = Mock()
+
+        chat._send()
+        chat._music_next_page.assert_called_once_with(voice=False)
+
+        chat.entry.get.return_value = "cerrar"
+        chat._send()
+        chat._close_music_picker.assert_called_once_with()
+
+    def test_music_commands_are_in_the_calibration_tree(self):
+        from core.voice_intent import DISCORD_MUSIC_PROMPT, MUSIC_MORE, SHOW_OPERA_TRACK
+        from zero_chat import VoiceCalibration
+
+        self.assertEqual(VoiceCalibration._profile_group(DISCORD_MUSIC_PROMPT), ("Discord", "Música"))
+        self.assertEqual(VoiceCalibration._profile_name(DISCORD_MUSIC_PROMPT), "Pon en Discord la canción")
+        self.assertEqual(VoiceCalibration._profile_group(MUSIC_MORE), ("Música", "Elegir canción"))
+        self.assertEqual(VoiceCalibration._profile_name(MUSIC_MORE), "Siguiente (más resultados)")
+        self.assertEqual(VoiceCalibration._profile_group(SHOW_OPERA_TRACK), ("Música", "YouTube Music"))
+        self.assertEqual(VoiceCalibration._profile_name(SHOW_OPERA_TRACK),
+                         "Abre reproductor de música (maximizado)")
