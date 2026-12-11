@@ -13,6 +13,8 @@ from concurrent.futures import Future, TimeoutError
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
+from core.window_icon import APP_ID, apply_form_icon, set_app_user_model_id
+
 
 TITLE = "Zero · Navegador"
 MUSIC_HOME = "https://music.youtube.com/"
@@ -22,7 +24,7 @@ _START_ACTIONS = {"show", "maximize", "play", "music"}
 _BACKGROUND_ACTIONS = {"play", "music"}
 # Acciones que tocan el reproductor: se ejecutan en serie para no cruzar
 # resultados de JavaScript. Mostrar la ventana no espera a ninguna de ellas.
-_SERIAL_ACTIONS = {"play", "music", "pause", "resume", "next", "previous"}
+_SERIAL_ACTIONS = {"play", "music", "pause", "resume", "next", "previous", "volume_up", "volume_down"}
 _TIMEOUTS = {"play": 85, "music": 85, "resume": 85, "maximize": 25, "show": 25}
 # La X del navegador lo oculta; solo el cierre desde Zero termina el proceso.
 _allow_close = False
@@ -56,6 +58,20 @@ _MEDIA_STATE = """(() => {
         paused: Boolean(video?.paused)
     };
 })()"""
+
+_VOLUME_CHANGE = """(() => {
+    const video = document.querySelector('video.html5-main-video, video');
+    if (!video) return null;
+    const player = document.querySelector('#movie_player');
+    const current = player && typeof player.getVolume === 'function'
+        ? player.getVolume() : Math.round(video.volume * 100);
+    const level = Math.max(0, Math.min(100, Math.round(current) %+d));
+    if (player && typeof player.setVolume === 'function') player.setVolume(level);
+    video.muted = false;
+    video.volume = level / 100;
+    return level;
+})()"""
+_VOLUME_STEP = 10
 
 
 def navigation_url(text):
@@ -297,6 +313,7 @@ def _bring_to_front(hwnd):
 
 
 def _prepare_window(window):
+    apply_form_icon(window.native)
     if getattr(window, "_toolbar_attached", False):
         return
     from core.zero_browser_toolbar import attach_toolbar
@@ -381,6 +398,13 @@ def _browser_action(window, action, video_id):
         return "El navegador de Zero está listo. Pide el título de una canción de YouTube Music.", "error"
     if _music_page(window) is None:
         return "Abre YouTube Music en el navegador de Zero para usar los controles.", "error"
+    if action in {"volume_up", "volume_down"}:
+        step = _VOLUME_STEP if action == "volume_up" else -_VOLUME_STEP
+        level = window.evaluate_js(_VOLUME_CHANGE % step)
+        if isinstance(level, (int, float)):
+            verb = "Subí" if action == "volume_up" else "Bajé"
+            return f"{verb} el volumen de YouTube Music al {int(level)}%.", "verified"
+        return "YouTube Music no tiene una pista lista para cambiar el volumen.", "error"
     if action == "pause":
         window.run_js("document.querySelector('video')?.pause()")
         if (window.evaluate_js(_MEDIA_STATE) or {}).get("paused"):
@@ -493,6 +517,7 @@ def _start_without_activation(window):
         try:
             form = winforms.BrowserView.BrowserForm(window, winforms.cache_dir)
             winforms.BrowserView.instances[window.uid] = form
+            apply_form_icon(form)
             form.Opacity = 0
             _hide_from_shell(window)
             form.Shown -= form.on_shown
@@ -513,6 +538,7 @@ def _start_without_activation(window):
 def main():
     import webview
 
+    set_app_user_model_id(APP_ID)
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     options = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
     os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"{options} --autoplay-policy=no-user-gesture-required".strip()

@@ -13,14 +13,17 @@ from core.fast_actions import match_fast_action
 from core.moonshine_asr import load_transcriber, transcribe
 from core.voice_profile import input_device
 from core.wake_word import spoken_command
+from core.window_icon import APP_ID, apply_tk_icon, set_app_user_model_id
 from tools.apps import installed_voice_names
 
 cases = []
 report = root_path / "logs" / "voice_catalog_trials.json"
 saved = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
 def main():
+    set_app_user_model_id(APP_ID)
     root = tk.Tk()
     root.title("Zero · Pruebas del catálogo de voz")
+    apply_tk_icon(root)
     root.geometry("820x580+45+100")
     root.minsize(690,450)
     frame = ttk.Frame(root,padding=18)

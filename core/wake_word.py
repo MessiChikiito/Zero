@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import deque
 from concurrent.futures import Future
 from queue import Empty, Queue
 
@@ -22,9 +23,13 @@ from core.voice_settings import read_settings, save_settings
 
 COMMAND_TIMEOUT = 5
 FOLLOWUP_TIMEOUT = 8
+# Audio previo a detectar la tecla: cubre el sondeo y los toques muy cortos.
+PUSH_PREROLL = 0.3
+PUSH_MAX_SECONDS = 15
 IDLE_NOTICE = "voice_idle"
 IDLE_CLOSE = "voice_idle_close"
 PUSH_TO_TALK_MISSED = "push_to_talk_missed"
+PUSH_TO_TALK_EMPTY = "push_to_talk_empty"
 LISTENER_STATUS = {"state": "iniciando", "device": "", "error": ""}
 _INPUT_REQUESTS = Queue()
 
@@ -421,6 +426,7 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
             block = rate // 20
             gain = WakeAudioGain()
             chunks = SpeechChunks(rate, block, minimum_onset=48.0 if usb_pnp else 75.0)
+            push_preroll = deque(maxlen=max(1, round(PUSH_PREROLL / (block / rate))))
             was_acoustic_practice = False
             last_alignment_log = float("-inf")
             last_sequence_log = float("-inf")
@@ -450,6 +456,7 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                         WAKE_DIAGNOSTIC.observe(raw, overflow)
                     if overflow:
                         chunks.reset()
+                        push_preroll.clear()
                         push_started = False
                         push_clip = None
                         continue
@@ -477,6 +484,7 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
 
                     samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
                     rms = float(np.sqrt(np.mean((samples - samples.mean()) ** 2)))
+                    push_preroll.append(raw)
                     if push_to_talk is not None:
                         binding, held = push_to_talk()
                         if held:
@@ -484,7 +492,9 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                                 push_token = binding
                                 chunks.reset()
                                 push_started = not diagnostic and not (is_busy and is_busy())
-                                push_clip = None
+                                # Incluye el audio inmediatamente anterior a la tecla: así un
+                                # toque corto o un sondeo tardío no pierden el inicio de la orden.
+                                push_clip = b"".join(list(push_preroll)[:-1]) if push_started else None
                                 if push_started:
                                     push_selection = (music_selection() if music_selection and on_music_choice
                                                       and pending_prompt is None else None)
@@ -494,17 +504,17 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                                         on_push_to_talk(pending_prompt is not None or push_selection is not None)
                             if diagnostic or (session is not None and not session.is_set()):
                                 push_started = False
-                            # El ruido ambiente no debe considerarse voz: se segmenta con el nivel
-                            # previo a la ganancia, igual que la escucha de «Oye Zero».
-                            if push_started and push_clip is None:
-                                push_clip = chunks.feed(raw, rms)
+                            if push_started and len(push_clip) < rate * 2 * PUSH_MAX_SECONDS:
+                                push_clip += raw
                             if push_started and on_level:
                                 on_level(min(1.0, max(0.0, (rms - 60) / 1800)))
                             if not diagnostic:
                                 continue
                         elif push_token is not None:
-                            clip = (push_clip or b"".join(chunks.parts)
-                                    if binding == push_token and not diagnostic else b"")
+                            clip = b""
+                            if binding == push_token and not diagnostic:
+                                # El bloque leído al soltar aún contiene el final de la frase.
+                                clip = (push_clip or b"") + raw
                             push_token = None
                             push_clip = None
                             chunks.reset()
@@ -541,7 +551,11 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                                 deadline = now + FOLLOWUP_TIMEOUT
                             elif session is not None:
                                 session.clear()
-                            on_command(command or PUSH_TO_TALK_MISSED)
+                            if command is None and not voice_acoustic.has_voice(clip, rate):
+                                # Mantener Suprimir para borrar texto no debe terminar en un error.
+                                on_command(PUSH_TO_TALK_EMPTY)
+                            else:
+                                on_command(command or PUSH_TO_TALK_MISSED)
                             continue
                         if push_followup and pending_prompt != DISCORD_MUSIC_PROMPT:
                             continue

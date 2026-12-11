@@ -547,7 +547,9 @@ canciones elegidas en Zero se reproducen en esa ventana, que se inicia en segund
 plano cuando hace falta. Al abrirla pasa al frente y aparece en la barra de
 tareas, así que también puedes volver a ella desde ahí o con Alt+Tab. Por voz,
 «Abre reproductor de música» y «Abre música» son la misma orden y la abren
-maximizada. La **X** oculta la ventana —la música sigue sonando y el navegador
+maximizada. «Sube el volumen de la música» y «Baja el volumen de la música»
+ajustan el volumen de YouTube Music en pasos de 10 % en segundo plano y sin
+quitar el foco. La **X** oculta la ventana —la música sigue sonando y el navegador
 no aparece en la barra de tareas— y se vuelve a mostrar con esas órdenes o con
 **Abrir navegador de Zero…**. Para cerrarlo de verdad, detener la música y
 liberar WebView2, usa **Cerrar navegador de Zero**. Zero no carga el navegador al

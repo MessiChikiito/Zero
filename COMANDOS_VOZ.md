@@ -11,10 +11,14 @@ otros cinco segundos sin una orden válida, se cierra. También puedes decir
 En **Configuración → Calibración de voz → Pulsar para hablar**, elige
 **Suprimir** (Delete), una tecla F1–F11 (excepto F8) o escribe una combinación
 como `Ctrl+Alt+M`. Pulsa **Guardar**. El atajo funciona con el chat oculto y
-Windows reserva la tecla para Zero. Usa **Desactivar** para liberarla.
+la tecla sigue haciendo su función normal en Windows: Zero solo la escucha.
+Si prefieres que ninguna pulsación normal coincida con el dictado, usa una
+combinación como `Ctrl+Alt+M`. Usa **Desactivar** para dejar de escucharla.
 
 Mantén la tecla, di una orden entrenada y suéltala. Zero comprueba la orden
-solo con el perfil acústico grabado en **Calibrar voz**. Si Zero te ofrece
+solo con el perfil acústico grabado en **Calibrar voz**. Zero conserva una
+fracción de segundo de audio anterior y posterior a la tecla para no perder
+el inicio ni el final de la orden, aunque sueltes enseguida. Si Zero te ofrece
 opciones, mantén la tecla de nuevo para decir la respuesta entrenada.
 Para pedir una canción en Discord, mantén la tecla y di la frase entrenada
 «Pon en Discord la canción». Suelta la tecla y, cuando Zero pregunte cuál,
@@ -43,6 +47,7 @@ dictar el título. Para las preguntas abiertas, usa «Oye Zero» o el chat.
 | «Pausa la música» | Pausa YouTube Music en el navegador de Zero. |
 | «Reproduce la música» o «Reanuda la música» | Reanuda la canción desde donde quedó. |
 | «Siguiente canción» o «Canción anterior» | Cambia de pista en la cola de YouTube Music. |
+| «Sube el volumen de la música» o «Baja el volumen de la música» | Sube o baja el volumen de YouTube Music en pasos de 10 % desde el navegador de Zero, en segundo plano y sin quitar el foco. También acepta «de YouTube Music», «de Zero» o «del reproductor». |
 | «Abre reproductor de música», «Abre música» o «Abre Music» | Abre YouTube Music en el navegador de Zero, maximizado. |
 | «Abre Netflix» o «Abre Netflix con el perfil Messi» | Abre Netflix en Opera y selecciona el perfil Messi. |
 | «Log», «Abre el log» o «Abre los registros» | Abre el visor de registros de Zero con filtro y actualización automática. |

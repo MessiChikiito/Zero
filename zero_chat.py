@@ -39,6 +39,7 @@ from core.voice_hud import (
     PLAYBACK_BAR_COUNT, TRANSPARENT, VoiceEdges, VoicePanelView, monitor_bounds, passive_window, place_window,
 )
 from core.voice_profile import WAKE_PROFILE_LABELS, WAKE_RECOMMENDED_SAMPLES, minimum_wake_samples, wake_profile_path
+from core.window_icon import APP_ID, apply_tk_icon, set_app_user_model_id
 from core.window_motion import animate_frames, chat_window_painter, display_refresh_rate
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -912,6 +913,7 @@ class SettingsWindow:
         self.root = root
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Configuración")
+        apply_tk_icon(self.window)
         self.window.attributes("-topmost", True)
         self.window.geometry("660x490+56+92")
         self.window.minsize(620, 470)
@@ -1221,7 +1223,9 @@ class SettingsWindow:
         ttk.Button(row, text="Guardar", command=lambda: apply(self.push_to_talk.get())).pack(side="left", padx=6)
         ttk.Button(row, text="Desactivar", command=lambda: apply("")).pack(side="left")
         ttk.Label(
-            panel, text="Elige Suprimir o una tecla F, o escribe una combinación como Ctrl+Alt+M.",
+            panel, text="Elige Suprimir o una tecla F, o escribe una combinación como Ctrl+Alt+M. "
+                        "La tecla sigue funcionando con normalidad en Windows; una combinación evita "
+                        "activar el dictado al pulsarla sin querer.",
             wraplength=475, justify="left",
         ).pack(anchor="w", pady=(4, 0))
 
@@ -1686,7 +1690,7 @@ class VoiceCalibration:
             DISCORD_CALL, DISCORD_MUSIC_PROMPT, MUSIC_MORE, MUSIC_OPTIONS, NEXT_OPERA_TRACK,
             OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, PAUSE_OPERA_TRACK, PLAY_OPERA_MUSIC,
             PREVIOUS_OPERA_TRACK, RESUME_OPERA_TRACK, SHOW_OPERA_TRACK, SHUTDOWN_CANCEL, SHUTDOWN_CONFIRM,
-            STOP_DISCORD_SHARE, WINDOWS_SHUTDOWN, display_name,
+            STOP_DISCORD_SHARE, VOLUME_DOWN_MUSIC, VOLUME_UP_MUSIC, WINDOWS_SHUTDOWN, display_name,
         )
 
         if command in WAKE_PROFILE_LABELS:
@@ -1713,6 +1717,8 @@ class VoiceCalibration:
             NEXT_OPERA_TRACK: "Siguiente canción",
             PREVIOUS_OPERA_TRACK: "Canción anterior",
             SHOW_OPERA_TRACK: "Abre reproductor de música (maximizado)",
+            VOLUME_UP_MUSIC: "Sube el volumen de la música",
+            VOLUME_DOWN_MUSIC: "Baja el volumen de la música",
         }
         if command in music_names:
             return music_names[command]
@@ -3975,9 +3981,14 @@ class ZeroChat:
             PLAY_OPERA_TRACK, SHUTDOWN_ANSWERS,
             TOGGLE_PRESENCE, SHUTDOWN_CONFIRM, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, local_answer,
         )
-        from core.wake_word import IDLE_CLOSE, IDLE_NOTICE, PUSH_TO_TALK_MISSED
+        from core.wake_word import IDLE_CLOSE, IDLE_NOTICE, PUSH_TO_TALK_EMPTY, PUSH_TO_TALK_MISSED
 
         if self._ai_hud_pending and command not in {CLOSE_POPUP, OPEN_ZERO_CHAT, AI_MODE_OFF}:
+            return
+        if command == PUSH_TO_TALK_EMPTY:
+            # La tecla se usó para escribir o borrar, no para dictar.
+            if self.voice_prompt is None:
+                self.voice_popup.hide()
             return
         if command == PUSH_TO_TALK_MISSED:
             self._voice_feedback("Orden sin reconocer", "Prueba una frase de Calibrar voz.", ERROR_COLOR)
@@ -4581,8 +4592,10 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
     except Exception:
         pass
 
+    set_app_user_model_id(APP_ID)
     root = tk.Tk()
     root.title("ZERO")
+    apply_tk_icon(root)
     voice = "--no-voice" not in sys.argv and os.getenv("ZERO_VOICE", "1") != "0"
     if background:
         os.environ.setdefault("OLLAMA_MODEL", "qwen2.5:0.5b")
