@@ -11,7 +11,7 @@ from itertools import islice
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from core.hud_settings import DISPLAY_PREFIX, PANEL_HEIGHT, PANEL_WIDTH, panel_height
-from core.ui_theme import BORDER, MUTED, PANEL, SIGNAL, TEXT
+from core.ui_theme import hud_color
 
 
 TRANSPARENT = "#ff00ff"
@@ -279,15 +279,19 @@ class VoicePanelView:
         self.canvas = canvas
         self._design = None
         self._origin = (0, 0)
+        self._palette = None
         self.art = None
 
     def configure(self, settings, palette, scale, *, backdrop=None, opacity=1.0):
         scale = max(0.05, scale)
-        panel = palette.get("PANEL", PANEL)
-        signal = palette.get("SIGNAL", SIGNAL)
-        text = palette.get("TEXT", TEXT)
+        self._palette = palette
+        panel = hud_color(palette, "HUD_PANEL")
+        border = hud_color(palette, "HUD_BORDER")
+        signal = hud_color(palette, "HUD_SIGNAL")
+        text = hud_color(palette, "HUD_TEXT")
+        muted = hud_color(palette, "HUD_MUTED")
         design = (scale, settings.tilt_pct, settings.curve_pct, settings.show_figure,
-                  panel, signal, text, backdrop, opacity)
+                  panel, border, signal, text, muted, backdrop, opacity)
         if design == self._design:
             return
         self._design = design
@@ -295,6 +299,7 @@ class VoicePanelView:
         self.backdrop = backdrop
         self.opacity = opacity
         self._text_color = self.tint(text)
+        self._muted_color = self.tint(muted)
         self._caption_text = None
         self._symbol = ""
         self._glyph_appearance = None
@@ -304,7 +309,7 @@ class VoicePanelView:
                                 tilt=settings.tilt_pct, curve=settings.curve_pct)
         tags = self.TAG
         self.frame_fill = visible_color(self.tint(panel))
-        self.frame_stroke = blend(self.frame_fill, visible_color(self.tint(signal)), 0.38)
+        self.frame_stroke = visible_color(self.tint(border))
         self._default_outline = frame_outline(visor)
         self.frame = canvas.create_polygon(*self._default_outline, fill=self.frame_fill,
                                            outline=self.frame_stroke, width=1, tags=tags)
@@ -324,7 +329,7 @@ class VoicePanelView:
         ImageDraw.Draw(header).text((TEXT_QUALITY, header.height / 2), "ZERO / VOZ", anchor="lm",
                                     font=_hud_font("label", 14), fill=self._text_color)
         self._header.draw(header)
-        border = self.tint(BORDER)
+        border = self.tint(border)
         canvas.create_line(*visor.path((29, 49, 443, 49)), fill=border, tags=tags)
 
         self.art = None
@@ -404,7 +409,7 @@ class VoicePanelView:
         y = (image.height - content_height) * 0.45
         for lines, font, line_height, color, padding in (
             (title_lines, title_font, title_height, self._text_color, gap),
-            (message_lines, message_font, message_height, self.tint(MUTED), 0),
+            (message_lines, message_font, message_height, self._muted_color, 0),
         ):
             ascent, _ = font.getmetrics()
             for line in lines:
@@ -418,24 +423,28 @@ class VoicePanelView:
             return
         from core.voice_animation import BACKDROP, render
 
+        figure_backdrop = BACKDROP
+        if self._palette:
+            figure_backdrop = (self._palette.get("FIGURE_BACKDROP")
+                               or hud_color(self._palette, "HUD_PANEL") or BACKDROP)
         canvas = self.canvas
         if mix < 1:
-            frame = render(style, self.ART_SIZE, phase, level)
+            frame = render(style, self.ART_SIZE, phase, level, self._palette)
             if mix > 0:
                 width, height = self.ART_SIZE
                 ratio = 1 - 0.76 * mix
                 scaled = round(width * ratio), round(height * ratio)
-                backdrop = Image.new("RGB", self.ART_SIZE, BACKDROP)
+                backdrop = Image.new("RGB", self.ART_SIZE, figure_backdrop)
                 backdrop.paste(frame.resize(scaled, Image.Resampling.BICUBIC),
                                ((width - scaled[0]) // 2, (height - scaled[1]) // 2))
-                frame = Image.blend(backdrop, Image.new("RGB", self.ART_SIZE, BACKDROP), mix)
+                frame = Image.blend(backdrop, Image.new("RGB", self.ART_SIZE, figure_backdrop), mix)
             if self.opacity < 1:
                 frame = Image.blend(Image.new("RGB", self.ART_SIZE, self.backdrop), frame, self.opacity)
             self.art.draw(frame.convert("RGBA"))
         canvas.itemconfigure(self.art.item, state="hidden" if mix == 1 else "normal")
         visible = mix > 0 and bool(self._symbol)
         if visible:
-            self._draw_symbol(round(10 + 19 * mix), self.tint(blend(BACKDROP, glyph_color, mix)))
+            self._draw_symbol(round(10 + 19 * mix), self.tint(blend(figure_backdrop, glyph_color, mix)))
         canvas.itemconfigure(self.glyph.item, state="normal" if visible else "hidden")
 
     def _draw_symbol(self, size, color):

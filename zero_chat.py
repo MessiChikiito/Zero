@@ -27,12 +27,18 @@ from urllib.parse import quote, urlsplit
 from pathlib import Path
 from tkinter import font as tkfont, ttk
 
+from core.settings_migration import migrate_store_settings
+
+# Antes de importar cualquier módulo que lea ajustes del disco.
+migrate_store_settings()
+
 from core.app_settings import apply_panel_opacity, window_opacity
 from core.editor_style import apply_dropdown_opacity, editor_theme, style_caption
 from core.hud_settings import PANEL_HEIGHT, PANEL_WIDTH, panel_position
 from core.ui_theme import (
-    ACCENT, ACCENT_HOVER, BG, BLUE, BORDER, DISPLAY_FONT, ERROR_COLOR, MONO_FONT,
-    MUTED, PANEL, SELECT, SIGNAL, SURFACE, TEXT, USER_COLOR, USER_SURFACE, YELLOW,
+    ACCENT, ACCENT_HOVER, BG, BLUE, BORDER, DISPLAY_FONT, ERROR_COLOR, HUD_BORDER, HUD_MUTED,
+    HUD_PANEL, HUD_SIGNAL, HUD_TEXT, MONO_FONT, MUTED, PANEL, SELECT, SIGNAL, SURFACE, TEXT,
+    USER_COLOR, USER_SURFACE, YELLOW, hud_color, hud_state,
 )
 from core.supernova import DURATION as SUPERNOVA_SECONDS, IGNITION
 from core.voice_hud import (
@@ -316,7 +322,7 @@ class VoicePopup:
 
     WIDTH = PANEL_WIDTH
     HEIGHT = PANEL_HEIGHT
-    BACKGROUND = PANEL
+    BACKGROUND = HUD_PANEL
 
     def __init__(self, root, on_close=None, input_level=None):
         from core.app_settings import voice_hud_settings, voice_style
@@ -338,7 +344,7 @@ class VoicePopup:
         self._phase = 0.0
         self._last_frame = time.monotonic()
         self._glyph_mix = 0.0
-        self._glyph_color = SIGNAL
+        self._glyph_color = HUD_SIGNAL
         self._media_card = None
         self._media_active = False
         self._media_reveal = 0.0
@@ -353,7 +359,7 @@ class VoicePopup:
         self._base_opacity = window_opacity()
         self._cancel_transition = lambda: None
         self._cancel_accent = lambda: None
-        self._accent = SIGNAL
+        self._accent = HUD_SIGNAL
         self._leaving = False
         self._allow_motion = motion_enabled()
         self._layout = voice_hud_settings()
@@ -368,7 +374,10 @@ class VoicePopup:
         self._frame_handle = passive_window(self.window)
         self._side_edges = VoiceEdges(self.window)
         self._window_size = None
-        self._configure_layout(self._layout, {"PANEL": PANEL, "TEXT": TEXT, "SIGNAL": SIGNAL})
+        self._configure_layout(self._layout, {
+            "HUD_PANEL": HUD_PANEL, "HUD_BORDER": HUD_BORDER, "HUD_TEXT": HUD_TEXT,
+            "HUD_MUTED": HUD_MUTED, "HUD_SIGNAL": HUD_SIGNAL,
+        })
         self.window.bind("<Destroy>", self._on_destroy, add="+")
 
     def _on_destroy(self, event):
@@ -413,7 +422,8 @@ class VoicePopup:
         palette = profiles[selected]
         self._cancel_accent()
         self._configure_layout(layout if layout is not None else voice_hud_settings(), palette)
-        self._side_edges.show(self._monitor, self._layout.edge_color or palette["SIGNAL"], self._layout)
+        self._side_edges.show(self._monitor, self._layout.edge_color or hud_color(palette, "HUD_SIGNAL"),
+                             self._layout)
         if self.window.state() == "withdrawn":
             self._offset, self._alpha = (self._layout.slide_px, 0.0) if self._motion else (0, 1.0)
             self._paint_position(self._offset, self._alpha)
@@ -426,7 +436,7 @@ class VoicePopup:
             self._paint_position(self._offset, self._alpha)
         self._frame_ms = max(1, round(1000 / display_refresh_rate(self.window)))
         self._leaving = False
-        self._listen_color = palette.get("BLUE", BLUE)
+        self._listen_color = hud_color(palette, "HUD_LISTEN")
         self._show_listening()
 
     def _show_listening(self):
@@ -475,7 +485,8 @@ class VoicePopup:
                 and self.window.state() != "withdrawn" and not self._leaving):
             self._paint_motion()
 
-    def update(self, status, message, color=SIGNAL, *, mode="working"):
+    def update(self, status, message, color=HUD_SIGNAL, *, mode="working"):
+        color = hud_state(color)
         self._cancel_jobs()
         self._cancel_dismiss()
         self._clear_media_card()
@@ -498,7 +509,7 @@ class VoicePopup:
         from core.media_card import HEIGHT, MediaCard
         from core.windows_media import PlaybackPeak
 
-        color = ERROR_COLOR if error else self._palette["SIGNAL"]
+        color = hud_color(self._palette, "HUD_ERROR" if error else "HUD_SIGNAL")
         self.update("Multimedia", "", color, mode="error" if error else "result")
         self._playback_color = color
         self._view.set_playback_peaks(self._playback_peaks, color)
@@ -513,7 +524,7 @@ class VoicePopup:
         card_height = min(round(HEIGHT * scale), bottom - top - seam)
         if card_height < 2:
             return
-        self._media_card.prepare(title, details, cover, color, self._palette["TEXT"],
+        self._media_card.prepare(title, details, cover, color, hud_color(self._palette, "HUD_TEXT"),
                                  (card_width, card_height), view=self._view)
         self._media_active = True
         self._resize_canvas(width, max(height, seam + card_height))
@@ -903,7 +914,7 @@ class SettingsWindow:
     """Registro de actividad y frases de voz, en una sola ventana."""
 
     def __init__(self, root, open_tas=None, on_visual=None, open_calibration=None, on_opacity=None, *,
-                 on_push_to_talk=None):
+                 on_push_to_talk=None, on_restart=None):
         from tkinter import ttk
 
         from core.app_settings import activity_log_enabled
@@ -912,14 +923,20 @@ class SettingsWindow:
 
         self.root = root
         self.window = tk.Toplevel(root)
+        # Se construye oculta y transparente: así el primer pintado ya usa el tema
+        # oscuro completo y no se ve el destello blanco del fondo por defecto.
+        self.window.withdraw()
+        self.window.attributes("-alpha", 0.0)
         self.window.title("Zero · Configuración")
+        self.window.configure(bg=BG)
         apply_tk_icon(self.window)
         self.window.attributes("-topmost", True)
-        self.window.geometry("660x490+56+92")
-        self.window.minsize(620, 470)
+        self.window.geometry("800x780+56+32")
+        self.window.minsize(710, 640)
         self._viewer = None
         self._hud_editor = None
         self._hud_demo = None
+        self._on_restart = on_restart
 
         outer = ttk.Frame(self.window, padding=18)
         outer.pack(fill="both", expand=True)
@@ -928,15 +945,14 @@ class SettingsWindow:
         self.tabs.pack(fill="both", expand=True)
         self.voice_tab = ttk.Frame(self.tabs, padding=14)
         appearance = ttk.Frame(self.tabs, padding=14)
+        colors = ttk.Frame(self.tabs, padding=14)
         general = ttk.Frame(self.tabs, padding=14)
         self.tabs.add(self.voice_tab, text="Comandos de voz")
         self.tabs.add(appearance, text="Panel de voz")
+        self.tabs.add(colors, text="Colores")
         self.tabs.add(general, text="General")
         calibration = ttk.Frame(self.tabs, padding=14)
         self.tabs.add(calibration, text="Calibración de voz")
-        colors = ttk.Frame(self.tabs, padding=14)
-        self.tabs.add(colors, text="Colores")
-        self._build_color_tab(colors)
         windows = ttk.Frame(self.tabs, padding=14)
         self.tabs.add(windows, text="Ventanas")
         self._build_opacity_tab(windows, on_opacity)
@@ -1020,14 +1036,20 @@ class SettingsWindow:
         self.discord_link.pack(anchor="w", pady=(7, 0))
 
         self.status = tk.StringVar()
-        self._build_animation_tab(appearance, on_visual)
+        self._build_animation_tab(appearance, colors, on_visual)
         ttk.Label(outer, textvariable=self.status, wraplength=595, justify="left").pack(
             fill="x", anchor="w", pady=(8, 0),
         )
         style_editor(self.window, save)
+        self._fit_preview()
         self.target = None
         self._refresh_actions()
         self._load()
+        self.window.update_idletasks()
+        self.window.attributes("-alpha", 0.0)
+        self.window.deiconify()
+        self.window.update()
+        apply_panel_opacity(self.window)
         self.window.lift()
 
     def _build_opacity_tab(self, panel, on_opacity):
@@ -1064,67 +1086,157 @@ class SettingsWindow:
         ttk.Label(panel, text="Incluye el panel de voz.").pack(anchor="w", pady=(0, 12))
         ttk.Button(panel, text="Guardar opacidad", command=save_opacity).pack(anchor="w")
 
-    def _build_color_tab(self, panel):
+    def _build_color_section(self, indicator_panel, interface_panel, controls_panel, on_change):
         from tkinter import colorchooser
+
         from core.ui_theme import COLOR_FIELDS, COLOR_PRESETS, color_profiles, save_color_profile
 
         profiles, active = color_profiles()
-        selected = tk.StringVar(master=panel, value=active)
-        name = tk.StringVar(master=panel)
-        profile_row = ttk.Frame(panel)
-        profile_row.pack(fill="x")
-        picker = ttk.Combobox(profile_row, state="readonly", values=tuple(profiles), textvariable=selected)
-        picker.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        preview = tk.Canvas(panel, height=58, highlightthickness=0)
-        preview.pack(fill="x", pady=(8, 6))
-        fields = ttk.Frame(panel)
-        fields.pack(fill="x")
-        values = {}
+        selected = tk.StringVar(master=interface_panel, value=active)
+        name = tk.StringVar(master=interface_panel)
+        values = {key: tk.StringVar(master=interface_panel) for key in COLOR_FIELDS}
+        indicator_current = tk.StringVar(master=indicator_panel, value="FIGURE")
+        interface_current = tk.StringVar(master=interface_panel, value="BG")
+        indicator_text = tk.StringVar(master=indicator_panel)
+        interface_text = tk.StringVar(master=interface_panel)
         swatches = {}
-        for column in range(3):
-            fields.columnconfigure(column, weight=1, uniform="color")
-        for i, (key, label) in enumerate(COLOR_FIELDS.items()):
-            row, col = divmod(i, 3)
-            cell = ttk.Frame(fields)
-            cell.grid(row=row, column=col, sticky="ew", padx=(0, 8) if col < 2 else 0, pady=(0, 4))
-            heading = ttk.Frame(cell)
-            heading.pack(fill="x")
-            ttk.Label(heading, text=label).pack(side="left")
-            value = values[key] = tk.StringVar(master=panel)
+        indicator_keys = (
+            ("FIGURE", "Figura"), ("FIGURE_ACCENT", "2º"), ("FIGURE_BACKDROP", "Fondo"),
+            ("HUD_PANEL", "Panel"), ("HUD_BORDER", "Bordes"), ("HUD_TEXT", "Texto"),
+            ("HUD_MUTED", "Texto 2º"), ("HUD_ACCENT", "Acento"), ("HUD_SIGNAL", "Éxito"),
+            ("HUD_LISTEN", "Escucha"), ("HUD_WARN", "Aviso"), ("HUD_ERROR", "Error"),
+        )
+        figure_keys = tuple(key for key, _ in indicator_keys)
 
-            def choose(current=value):
-                color = colorchooser.askcolor(initialcolor=current.get(), parent=self.window)[1]
-                if color:
-                    current.set(color)
+        ttk.Label(indicator_panel, text="Colores del indicador",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        indicator_row = ttk.Frame(indicator_panel)
+        indicator_row.pack(fill="x", pady=(6, 0))
+        indicator_row.columnconfigure(0, weight=1, uniform="indicator")
+        indicator_row.columnconfigure(1, weight=1, uniform="indicator")
+        for index, (key, label) in enumerate(indicator_keys):
+            row, column = divmod(index, 2)
+            cell = ttk.Frame(indicator_row)
+            cell.grid(row=row, column=column, sticky="w", padx=(0, 12), pady=2)
+            swatch = tk.Canvas(cell, width=20, height=20, highlightthickness=2,
+                               highlightbackground=BORDER, borderwidth=0, cursor="hand2", takefocus=True)
+            swatch.pack(side="left")
+            swatch.bind("<Button-1>", lambda _event, target=key: select(indicator_current, target))
+            swatch.bind("<Double-Button-1>",
+                        lambda _event, target=key: (select(indicator_current, target), choose(target)))
+            swatch.bind("<Return>",
+                        lambda _event, target=key: (select(indicator_current, target), choose(target)))
+            swatches[key] = swatch
+            ttk.Label(cell, text=label, font=("Segoe UI", 9)).pack(side="left", padx=(6, 0))
+        indicator_chooser = ttk.Frame(indicator_panel)
+        indicator_chooser.pack(fill="x", pady=(12, 0))
+        ttk.Label(indicator_chooser, textvariable=indicator_text,
+                  wraplength=320, justify="left").pack(anchor="w")
+        indicator_actions = ttk.Frame(indicator_chooser)
+        indicator_actions.pack(anchor="e", pady=(4, 0))
+        ttk.Button(indicator_actions, text="Elegir color…",
+                   command=lambda: choose(indicator_current.get())).pack(side="left")
+        ttk.Button(indicator_actions, text="Reiniciar color",
+                   command=lambda: reset(indicator_current.get())).pack(side="left", padx=(6, 0))
+        ttk.Label(indicator_panel, text="Solo cambian el indicador de voz. La interfaz y la "
+                                        "lista de perfiles están en la pestaña Colores.",
+                  wraplength=320, justify="left").pack(anchor="w", pady=(10, 0))
 
-            code = tk.Button(
-                heading, textvariable=value, command=choose, bg=SURFACE, fg=TEXT, relief="flat",
-                activebackground=BORDER, activeforeground=TEXT, cursor="hand2", padx=4, pady=1,
-                font=(MONO_FONT, 9), takefocus=True,
-            )
-            code.pack(side="right")
-            code.bind("<Return>", lambda _event, open_picker=choose: open_picker())
-            swatch = swatches[key] = tk.Canvas(
-                cell, height=12, highlightthickness=1, highlightbackground=BORDER,
-                borderwidth=0, cursor="hand2",
-            )
-            swatch.pack(fill="x", pady=(2, 0))
-            swatch.bind("<Button-1>", lambda _event, open_picker=choose: open_picker())
+        ttk.Label(interface_panel, text="Colores del perfil",
+                  font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        picker = ttk.Combobox(interface_panel, state="readonly", values=tuple(profiles),
+                              textvariable=selected)
+        picker.pack(fill="x", pady=(6, 0))
+        ttk.Separator(interface_panel).pack(fill="x", pady=(12, 10))
+
+        ttk.Label(interface_panel, text="Colores de la interfaz",
+                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        strip = ttk.Frame(interface_panel)
+        strip.pack(fill="x", pady=(4, 0))
+        interface_labels = {
+            "BG": "Fondo", "PANEL": "Panel", "SURFACE": "Controles", "BORDER": "Bordes",
+            "SELECT": "Selección", "MUTED": "Texto 2º", "ACCENT": "Botón", "ACCENT_HOVER": "Botón hover",
+            "SIGNAL": "Escucha", "BLUE": "Azul", "YELLOW": "Avisos", "ERROR_COLOR": "Errores",
+            "TEXT": "Texto", "USER_SURFACE": "Burbuja", "USER_COLOR": "Texto usuario",
+        }
+        strip.columnconfigure(0, weight=1, uniform="interface")
+        strip.columnconfigure(1, weight=1, uniform="interface")
+        interface_keys = [key for key in COLOR_FIELDS if key not in figure_keys]
+        for index, key in enumerate(interface_keys):
+            row, column = divmod(index, 2)
+            cell = ttk.Frame(strip)
+            cell.grid(row=row, column=column, sticky="w", padx=(0, 12), pady=2)
+            swatch = tk.Canvas(cell, width=20, height=20, highlightthickness=2,
+                               highlightbackground=BORDER, borderwidth=0, cursor="hand2", takefocus=True)
+            swatch.pack(side="left")
+            swatch.bind("<Button-1>", lambda _event, target=key: select(interface_current, target))
+            swatch.bind("<Double-Button-1>",
+                        lambda _event, target=key: (select(interface_current, target), choose(target)))
+            swatch.bind("<Return>",
+                        lambda _event, target=key: (select(interface_current, target), choose(target)))
+            swatches[key] = swatch
+            ttk.Label(cell, text=interface_labels.get(key, COLOR_FIELDS[key]),
+                      font=("Segoe UI", 9)).pack(side="left", padx=(6, 0))
+
+        ttk.Label(interface_panel, text="Haz clic en una muestra: el recuadro discontinuo indica dónde se usa. "
+                                        "Doble clic para cambiarla.",
+                  wraplength=320, justify="left").pack(anchor="w", pady=(10, 0))
+        interface_chooser = ttk.Frame(interface_panel)
+        interface_chooser.pack(fill="x", pady=(8, 0))
+        ttk.Label(interface_chooser, textvariable=interface_text,
+                  wraplength=320, justify="left").pack(anchor="w")
+        interface_actions = ttk.Frame(interface_chooser)
+        interface_actions.pack(anchor="e", pady=(4, 0))
+        ttk.Button(interface_actions, text="Elegir color…",
+                   command=lambda: choose(interface_current.get())).pack(side="left")
+        ttk.Button(interface_actions, text="Reiniciar color",
+                   command=lambda: reset(interface_current.get())).pack(side="left", padx=(6, 0))
+
+        def build_controls(parent, title):
+            controls = ttk.Frame(parent)
+            controls.pack(fill="x", pady=(8, 0))
+            ttk.Label(controls, text=title).pack(anchor="w")
+            ttk.Entry(controls, textvariable=name).pack(fill="x", pady=(2, 4))
+            buttons = ttk.Frame(controls)
+            buttons.pack(fill="x")
+            save_button = ttk.Button(buttons, text="Guardar perfil", command=lambda: apply(True))
+            save_button.pack(fill="x")
+            apply_button = None
+            if self._on_restart is not None:
+                apply_button = ttk.Button(buttons, text="Aplicar y reiniciar",
+                                          command=lambda: apply(False, restart=True))
+                apply_button.pack(fill="x", pady=(4, 0))
+            return save_button, apply_button
+
+        def choose(key):
+            color = colorchooser.askcolor(initialcolor=values[key].get(), parent=self.window)[1]
+            if color:
+                values[key].set(color)
+
+        def reset(key):
+            saved = profiles.get(selected.get(), {})
+            if key in saved:
+                values[key].set(saved[key])
+                self.status.set(f"{COLOR_FIELDS[key]} restablecido al color del perfil "
+                                f"«{selected.get()}».")
+
+        def select(variable, key):
+            variable.set(key)
+            draw()
 
         def draw(*_):
             colors = {key: value.get() for key, value in values.items()}
             if not all(colors.values()):
                 return
+            chosen = {indicator_current.get(), interface_current.get()}
             for key, swatch in swatches.items():
-                swatch.configure(bg=colors[key])
-            preview.configure(bg=colors["BG"])
-            preview.delete("all")
-            preview.create_rectangle(7, 7, 247, 51, fill=colors["PANEL"], outline=colors["SURFACE"])
-            preview.create_oval(19, 25, 26, 32, fill=colors["SIGNAL"], outline="")
-            preview.create_text(35, 29, anchor="w", text="Zero · Escuchando", fill=colors["TEXT"])
-            for i, key in enumerate(("ACCENT", "BLUE", "YELLOW", "ERROR_COLOR")):
-                x = 270 + 39 * i
-                preview.create_rectangle(x, 16, x + 33, 43, fill=colors[key], outline="")
+                swatch.configure(bg=colors[key],
+                                 highlightbackground=ACCENT if key in chosen else BORDER)
+            indicator_text.set(f"{COLOR_FIELDS[indicator_current.get()]} · "
+                               f"{colors[indicator_current.get()]}")
+            interface_text.set(f"{COLOR_FIELDS[interface_current.get()]} · "
+                               f"{colors[interface_current.get()]}")
+            on_change(colors, indicator_current.get(), interface_current.get())
 
         def load(_event=None):
             for key, value in values.items():
@@ -1132,10 +1244,32 @@ class SettingsWindow:
             name.set(selected.get() if selected.get() not in COLOR_PRESETS else "")
             draw()
 
-        def apply(copy):
-            target = name.get().strip() if copy else selected.get()
+        def activate(_event=None):
             try:
-                save_color_profile(target, {key: value.get() for key, value in values.items()} if copy else None)
+                save_color_profile(selected.get())
+            except (ValueError, OSError) as exc:
+                self.status.set(str(exc))
+                return
+            load()
+            self.status.set(f"Perfil «{selected.get()}» cargado. Pulsa «Aplicar y reiniciar» para verlo.")
+
+        def apply(copy, restart=False):
+            palette = {key: value.get() for key, value in values.items()}
+            saved = profiles.get(selected.get(), {})
+            edited = any(palette.get(key) != saved.get(key) for key in COLOR_FIELDS)
+            target = name.get().strip()
+            if copy and not target:
+                self.status.set("Escribe un nombre de 1 a 40 caracteres para guardar el perfil.")
+                return
+            if copy or edited:
+                target = target or (
+                    selected.get() if selected.get() not in COLOR_PRESETS else f"{selected.get()} personalizado"
+                )
+                colors = palette
+            else:
+                target, colors = selected.get(), None
+            try:
+                save_color_profile(target, colors)
             except (ValueError, OSError) as exc:
                 self.status.set(str(exc))
                 return
@@ -1144,17 +1278,18 @@ class SettingsWindow:
             picker.configure(values=tuple(profiles))
             selected.set(target)
             load()
-            self.status.set(f"Perfil «{target}» guardado. Se aplicará al reiniciar Zero.")
+            self.status.set(
+                f"Perfil «{target}» guardado. No cambia atajos, voz ni posición del panel; "
+                "usa «Aplicar y reiniciar» para verlo."
+            )
+            if restart and self._on_restart is not None:
+                self._on_restart()
 
         for value in values.values():
             value.trace_add("write", draw)
-        picker.bind("<<ComboboxSelected>>", load)
-        ttk.Button(profile_row, text="Usar perfil guardado", command=lambda: apply(False)).pack(side="right")
-        controls = ttk.Frame(panel)
-        controls.pack(fill="x", pady=(5, 0))
-        ttk.Label(controls, text="Nombre del perfil").pack(side="left")
-        ttk.Entry(controls, textvariable=name, width=22).pack(side="left", padx=6)
-        ttk.Button(controls, text="Guardar perfil", command=lambda: apply(True)).pack(side="left")
+        picker.bind("<<ComboboxSelected>>", activate)
+        build_controls(indicator_panel, "Guardar el perfil")
+        self.save_color_button, self.apply_color_button = build_controls(controls_panel, "Perfil")
         load()
 
     def _build_wake_monitor_picker(self, panel):
@@ -1229,34 +1364,193 @@ class SettingsWindow:
             wraplength=475, justify="left",
         ).pack(anchor="w", pady=(4, 0))
 
-    def _build_animation_tab(self, panel, on_visual):
+    def _build_animation_tab(self, panel, colors_panel, on_visual):
         from tkinter import ttk
 
         from PIL import ImageTk
 
         from core.app_settings import save_settings, voice_style
-        from core.voice_animation import BACKDROP, STYLES, render
+        from core.ui_theme import color_profiles
+        from core.voice_animation import STYLES, render
 
-        size = (250, 168)
+        profiles, active = color_profiles()
+        figure_colors = dict(profiles[active])
+        preview = {"height": 172}
+        figure_at = (10, 36)
+        indicator_states = (
+            ("HUD_LISTEN", "Escucha", "Escuchando", "Di una orden o una frase entrenada.", ""),
+            ("HUD_WARN", "Pregunta", "¿Confirmas la orden?", "Di «sí» o «no».", "?"),
+            ("HUD_SIGNAL", "Éxito", "Listo", "La orden se completó.", "✓"),
+            ("HUD_ERROR", "Error", "Error", "No pude completar la orden.", "!"),
+        )
+        indicator_state = tk.StringVar(value=indicator_states[0][1])
+        last_indicator = {"key": None}
         self.visual_choice = tk.StringVar(value=STYLES[voice_style()])
         ids = {name: key for key, name in STYLES.items()}
-        header = ttk.Frame(panel)
+
+        body = ttk.Frame(panel)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1, minsize=380)
+        body.columnconfigure(1, weight=0, minsize=330)
+        left = ttk.Frame(body)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+        right = ttk.Frame(body)
+        right.grid(row=0, column=1, sticky="nsew")
+
+        header = ttk.Frame(left)
         header.pack(fill="x")
         ttk.Label(header, text="Estilo del indicador de voz", font=("Segoe UI", 10, "bold")).pack(side="left")
         self.hud_editor_button = ttk.Button(header, text="Editar cuadro…", command=self._open_hud_editor)
         self.hud_editor_button.pack(side="right")
-        self.visual_picker = ttk.Combobox(panel, values=list(ids), state="readonly", textvariable=self.visual_choice)
-        self.visual_picker.pack(fill="x", pady=(4, 10))
-        preview = tk.Canvas(panel, width=size[0], height=size[1], bg=BACKDROP, highlightthickness=0)
-        art = ImageTk.PhotoImage(render(voice_style(), size, 0, 0), master=preview)
-        preview.create_image(0, 0, image=art, anchor="nw")
-        preview.pack(anchor="center")
+        self.visual_picker = ttk.Combobox(left, values=list(ids), state="readonly", textvariable=self.visual_choice)
+        self.visual_picker.pack(fill="x", pady=(4, 8))
+
+        ttk.Label(left, text="Indicador de voz", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        state_row = ttk.Frame(left)
+        state_row.pack(fill="x", pady=(2, 6))
+        ttk.Label(state_row, text="Previsualizar estado").pack(side="left")
+        state_picker = ttk.Combobox(state_row, state="readonly", width=14,
+                                    values=[state[1] for state in indicator_states],
+                                    textvariable=indicator_state)
+        state_picker.pack(side="left", padx=(8, 0))
+        state_picker.bind("<<ComboboxSelected>>", lambda _event: draw_indicator(figure_colors))
+        ttk.Button(state_row, text="Simular voz", command=lambda: demo()).pack(side="right")
+
+        indicator = tk.Canvas(left, width=340, height=preview["height"],
+                              bg=figure_colors.get("HUD_PANEL", PANEL),
+                              highlightthickness=1, highlightbackground=figure_colors.get("HUD_BORDER", BORDER))
+        indicator.pack(pady=(2, 0))
+        art = ImageTk.PhotoImage(render(voice_style(), (320, preview["height"] - 74), 0, 0, figure_colors),
+                                 master=indicator)
         self._visual_preview = art
+        figure_item = indicator.create_image(*figure_at, image=art, anchor="nw")
+
+        colors_body = ttk.Frame(colors_panel)
+        colors_body.pack(fill="both", expand=True)
+        colors_body.columnconfigure(0, weight=1, minsize=380)
+        colors_body.columnconfigure(1, weight=0, minsize=330)
+        colors_left = ttk.Frame(colors_body)
+        colors_left.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
+        colors_right = ttk.Frame(colors_body)
+        colors_right.grid(row=0, column=1, sticky="nsew")
+
+        ttk.Label(colors_left, text="Selección, texto y botones", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        interface = tk.Canvas(colors_left, width=300, height=110, bg=figure_colors.get("BG", BG),
+                              highlightthickness=1, highlightbackground=BORDER)
+        interface.pack(pady=(2, 0))
+        ttk.Label(colors_left, text="Así se verán los paneles, botones y burbujas del chat.",
+                  wraplength=320, justify="left").pack(anchor="w", pady=(8, 0))
+
         phase = 0.0
         last = time.monotonic()
         sample = None
         job = None
         animate = motion_enabled()
+        interface_targets = {
+            "BG": (1, 1, 299, 109),
+            "PANEL": (4, 4, 296, 106),
+            "BORDER": (4, 4, 296, 106),
+            "SURFACE": (120, 72, 290, 86),
+            "SELECT": (118, 11, 290, 29),
+            "MUTED": (120, 36, 290, 48),
+            "ACCENT": (120, 50, 190, 68),
+            "ACCENT_HOVER": (196, 50, 290, 68),
+            "SIGNAL": (118, 88, 144, 104),
+            "BLUE": (146, 88, 172, 104),
+            "YELLOW": (174, 88, 200, 104),
+            "ERROR_COLOR": (202, 88, 228, 104),
+            "TEXT": (6, 8, 110, 26),
+            "USER_SURFACE": (10, 50, 112, 86),
+            "USER_COLOR": (16, 60, 108, 80),
+        }
+        chip_x = {key: 200 + index * 27 for index, (key, *_rest) in enumerate(indicator_states)}
+
+        def indicator_targets(height):
+            targets = {
+                "FIGURE": (8, 34, 332, height - 38),
+                "FIGURE_ACCENT": (8, 34, 332, height - 38),
+                "FIGURE_BACKDROP": (8, 34, 332, height - 38),
+                "HUD_PANEL": (6, 6, 334, height - 6),
+                "HUD_BORDER": (4, 4, 336, height - 4),
+                "HUD_TEXT": (6, height - 32, 220, height - 19),
+                "HUD_MUTED": (6, height - 20, 300, height - 4),
+                "HUD_SIGNAL": (10, 10, 18, 32),
+            }
+            for _key, _x in chip_x.items():
+                targets[_key] = (_x, 12, _x + 24, 30)
+            return targets
+
+        def draw_interface(colors, selected=None):
+            interface.delete("mock")
+            interface.configure(bg=colors.get("BG", BG))
+            interface.create_rectangle(4, 4, 296, 106, fill=colors.get("PANEL", PANEL),
+                                       outline=colors.get("BORDER", BORDER), width=2, tags="mock")
+            interface.create_text(12, 16, anchor="w", text="Texto", fill=colors.get("TEXT", TEXT),
+                                  font=("Segoe UI", 8, "bold"), tags="mock")
+            interface.create_rectangle(118, 11, 290, 29, fill=colors.get("SELECT", PANEL), outline="", tags="mock")
+            interface.create_text(124, 20, anchor="w", text="Selección", fill=colors.get("TEXT", TEXT),
+                                  font=("Segoe UI", 8), tags="mock")
+            interface.create_text(120, 42, anchor="w", text="Texto secundario", fill=colors.get("MUTED", MUTED),
+                                  font=("Segoe UI", 8), tags="mock")
+            interface.create_rectangle(120, 50, 190, 68, fill=colors.get("ACCENT", ACCENT), outline="", tags="mock")
+            interface.create_text(155, 59, text="Botón", fill=colors.get("BG", BG),
+                                  font=("Segoe UI", 8, "bold"), tags="mock")
+            interface.create_rectangle(196, 50, 290, 68, fill=colors.get("ACCENT_HOVER", ACCENT_HOVER),
+                                       outline="", tags="mock")
+            interface.create_rectangle(120, 72, 290, 86, fill=colors.get("SURFACE", SURFACE),
+                                       outline="", tags="mock")
+            interface.create_rectangle(10, 50, 112, 86, fill=colors.get("USER_SURFACE", USER_SURFACE),
+                                       outline="", tags="mock")
+            interface.create_text(16, 68, anchor="w", text="Usuario", fill=colors.get("USER_COLOR", USER_COLOR),
+                                  font=("Segoe UI", 8), tags="mock")
+            for key, x in (("SIGNAL", 118), ("BLUE", 146), ("YELLOW", 174), ("ERROR_COLOR", 202)):
+                interface.create_rectangle(x, 88, x + 26, 104, fill=colors.get(key, PANEL),
+                                           outline="", tags="mock")
+            if selected in interface_targets:
+                interface.create_rectangle(*interface_targets[selected], outline=colors.get("TEXT", TEXT),
+                                           width=2, dash=(3, 2), tags="mock")
+
+        def draw_indicator(colors, selected=None):
+            if selected is not None:
+                last_indicator["key"] = selected
+            selected = last_indicator["key"]
+            panel = colors.get("HUD_PANEL", PANEL)
+            border = colors.get("HUD_BORDER", BORDER)
+            state = next((item for item in indicator_states if item[1] == indicator_state.get()),
+                         indicator_states[0])
+            state_key, _, status, message, symbol = state
+            state_color = colors.get(state_key, SIGNAL)
+            height = preview["height"]
+            indicator.configure(bg=panel)
+            indicator.delete("chrome")
+            if symbol:
+                indicator.itemconfigure(figure_item, state="hidden")
+                backdrop = colors.get("FIGURE_BACKDROP", PANEL)
+                indicator.create_rectangle(10, 36, 330, height - 38, fill=backdrop, outline="", tags="chrome")
+                indicator.create_text(170, (height - 2) / 2, text=symbol, fill=state_color,
+                                      font=("Segoe UI", max(24, min(72, round((height - 74) * 0.3))), "bold"),
+                                      tags="chrome")
+            else:
+                indicator.itemconfigure(figure_item, state="normal")
+            indicator.create_rectangle(4, 4, 336, height - 4, fill="", outline=border, width=2, tags="chrome")
+            indicator.create_rectangle(6, 6, 334, 34, fill=panel, outline="", tags="chrome")
+            indicator.create_rectangle(6, height - 34, 334, height - 6, fill=panel, outline="", tags="chrome")
+            indicator.create_rectangle(12, 12, 16, 30, fill=state_color, outline="", tags="chrome")
+            indicator.create_text(24, 20, anchor="w", text="ZERO / VOZ", fill=colors.get("HUD_TEXT", TEXT),
+                                  font=("Segoe UI", 8, "bold"), tags="chrome")
+            indicator.create_line(12, 34, 328, 34, fill=border, tags="chrome")
+            for key, x in chip_x.items():
+                indicator.create_rectangle(
+                    x, 12, x + 24, 30, fill=colors.get(key, PANEL),
+                    outline=colors.get("HUD_TEXT", TEXT) if key == state_key else "", width=2, tags="chrome")
+            indicator.create_text(12, height - 22, anchor="w", text=status, fill=colors.get("HUD_TEXT", TEXT),
+                                  font=("Segoe UI", 8, "bold"), tags="chrome")
+            indicator.create_text(12, height - 11, anchor="w", text=message,
+                                  fill=colors.get("HUD_MUTED", MUTED), font=("Segoe UI", 8), tags="chrome")
+            targets = indicator_targets(height)
+            if selected in targets:
+                indicator.create_rectangle(*targets[selected], outline=colors.get("HUD_TEXT", TEXT),
+                                           width=2, dash=(3, 2), tags="chrome")
 
         def paint():
             nonlocal phase, last, job
@@ -1267,9 +1561,12 @@ class SettingsWindow:
             level = level if 0 < elapsed < 2.8 else 0
             phase += min(0.05, now - last) * (0.9 + level)
             last = now
-            art.paste(render(ids[self.visual_choice.get()], size, phase if animate else 0, level))
-            if preview.winfo_ismapped() and animate:
-                job = preview.after(25, paint)
+            art.paste(render(ids[self.visual_choice.get()], (320, preview["height"] - 74),
+                             phase if animate else 0, level, figure_colors))
+            if indicator.winfo_exists():
+                indicator.itemconfigure(figure_item, image=art)
+            if indicator.winfo_ismapped() and animate:
+                job = indicator.after(25, paint)
 
         def start(_event=None):
             nonlocal last
@@ -1281,7 +1578,7 @@ class SettingsWindow:
             nonlocal job, sample
             sample = None
             if job is not None:
-                preview.after_cancel(job)
+                indicator.after_cancel(job)
                 job = None
 
         def choose(_event=None):
@@ -1302,11 +1599,36 @@ class SettingsWindow:
             sample = time.monotonic() - (0 if animate else 0.65)
             start()
 
-        preview.bind("<Map>", start)
-        preview.bind("<Unmap>", stop)
-        preview.bind("<Destroy>", stop)
+        indicator.bind("<Map>", start)
+        indicator.bind("<Unmap>", stop)
+        indicator.bind("<Destroy>", stop)
         self.visual_picker.bind("<<ComboboxSelected>>", choose)
-        ttk.Button(panel, text="Simular voz", command=demo).pack(pady=(10, 0))
+
+        def refresh_colors(colors, indicator_key=None, interface_key=None):
+            figure_colors.clear()
+            figure_colors.update(colors)
+            draw_indicator(colors, indicator_key)
+            draw_interface(colors, interface_key)
+            start()
+
+        self._build_color_section(right, colors_right, colors_left, refresh_colors)
+
+        def fit_preview():
+            nonlocal art
+            self.window.update_idletasks()
+            delta = right.winfo_reqheight() - left.winfo_reqheight()
+            if delta <= 0:
+                return
+            preview["height"] += delta
+            indicator.configure(height=preview["height"])
+            art = ImageTk.PhotoImage(render(voice_style(), (320, preview["height"] - 74), 0, 0,
+                                            figure_colors), master=indicator)
+            self._visual_preview = art
+            indicator.itemconfigure(figure_item, image=art)
+            draw_indicator(figure_colors, last_indicator["key"])
+            start()
+
+        self._fit_preview = fit_preview
 
     def _open_hud_editor(self):
         from core.voice_hud_editor import VoiceHudEditor
@@ -1351,7 +1673,9 @@ class SettingsWindow:
         if command:
             self.command.set(self._action_label(command))
             self._load()
+        self.window.deiconify()
         self.window.lift()
+        self.window.focus_force()
 
     def _link_discord(self):
         from tkinter import simpledialog
@@ -2495,7 +2819,11 @@ def ensure_server() -> str | None:
     if server_up():
         return None
 
-    python_exe = BASE_DIR / "venv" / "Scripts" / "python.exe"
+    python_exe = BASE_DIR / "venv313" / "Scripts" / "python.exe"
+    if not python_exe.exists():
+        python_exe = BASE_DIR / "venv312" / "Scripts" / "python.exe"
+    if not python_exe.exists():
+        python_exe = BASE_DIR / "venv" / "Scripts" / "python.exe"
     if not python_exe.exists():
         python_exe = Path(sys.executable)
 
@@ -2603,6 +2931,7 @@ class ZeroChat:
         self._root_anim = lambda: None
         self._root_pose = None
         self._root_closing = False
+        self._restart_requested = False
         self._activity_job = None
         self.root.geometry(f"{width}x{height}+{self.home_x}+{self.home_y}")
 
@@ -2645,6 +2974,7 @@ class ZeroChat:
         self.options_menu.add_command(label="Abrir navegador de Zero…", command=self._show_browser)
         self.options_menu.add_command(label="Cerrar navegador de Zero", command=self._close_browser)
         self.options_menu.add_separator()
+        self.options_menu.add_command(label="Reiniciar Zero", command=self._restart)
         self.options_menu.add_command(label="Salir de Zero", command=self.root.destroy)
 
         for widget in (header, mark, identity, title, section):
@@ -2978,6 +3308,7 @@ class ZeroChat:
                 self.root, self._show_tas_editor, self.voice_popup.set_style, self._show_voice_calibration,
                 self._apply_window_opacity,
                 on_push_to_talk=self._save_push_to_talk if self.voice_enabled else None,
+                on_restart=self._restart,
             )
         settings.show_voice_action(command)
 
@@ -3105,6 +3436,11 @@ class ZeroChat:
                 self._animate_root(x, y, 1.0, CHAT_ENTER_MS)
         self._start_backend()
         log("overlay mostrado")
+
+    def _restart(self) -> None:
+        """Cierra esta instancia; main() arranca otra con los mismos argumentos."""
+        self._restart_requested = True
+        self.root.destroy()
 
     def _hide_window(self) -> None:
         if self.root.state() == "withdrawn" or self._root_closing:
@@ -4554,15 +4890,41 @@ def open_instance_handles():
     return kernel32, event, calibration_event, tas_event, mutex, error == 183
 
 
+def launcher_python() -> Path:
+    for parts in (
+        ("venv313", "Scripts", "pythonw.exe"),
+        ("venv312", "Scripts", "pythonw.exe"),
+        ("venv", "Scripts", "pythonw.exe"),
+    ):
+        candidate = BASE_DIR.joinpath(*parts)
+        if candidate.exists():
+            return candidate
+    return Path(sys.executable)
+
+
+def launch_zero_overlay() -> None:
+    try:
+        subprocess.Popen(
+            [str(launcher_python()), str(BASE_DIR / "zero_chat.py"), *sys.argv[1:]],
+            cwd=str(BASE_DIR),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            close_fds=True,
+        )
+    except OSError as exc:
+        log(f"No pude reiniciar Zero: {exc}")
+
+
 def main() -> None:
     calibrate = "--calibrate" in sys.argv
     edit_tas = "--tas" in sys.argv
     background = "--background" in sys.argv or calibrate or edit_tas
     if os.name != "nt":
-        run_overlay(background, calibrate=calibrate, edit_tas=edit_tas)
+        if run_overlay(background, calibrate=calibrate, edit_tas=edit_tas):
+            launch_zero_overlay()
         return
 
     kernel32, event, calibration_event, tas_event, mutex, already_running = open_instance_handles()
+    restart = False
     try:
         if already_running:
             if edit_tas or calibrate or not background:
@@ -4570,7 +4932,7 @@ def main() -> None:
                 if not kernel32.SetEvent(target):
                     raise ctypes.WinError(ctypes.get_last_error())
             return
-        run_overlay(
+        restart = run_overlay(
             background,
             open_requested=lambda: kernel32.WaitForSingleObject(event, 0) == 0,
             calibration_requested=lambda: kernel32.WaitForSingleObject(calibration_event, 0) == 0,
@@ -4581,6 +4943,8 @@ def main() -> None:
     finally:
         for handle in (mutex, event, calibration_event, tas_event):
             kernel32.CloseHandle(handle)
+    if restart:
+        launch_zero_overlay()
 
 
 def run_overlay(background, open_requested=None, calibration_requested=None, tas_requested=None, *,
@@ -4664,6 +5028,7 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
                 ("Cerrar navegador de Zero", chat._close_browser),
                 ("Configuración", chat._show_settings),
                 ("Secuencias TAS…", chat._show_tas_editor),
+                ("Reiniciar Zero", chat._restart),
                 ("Salir de Zero", root.destroy),
             ), log, lambda action: chat.events.put(("tray_action", action)))
         except Exception as exc:
@@ -4681,6 +5046,7 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
                 zero_browser.close()
             finally:
                 chat._tas_hotkeys.close()
+    return chat._restart_requested
 
 
 if __name__ == "__main__":

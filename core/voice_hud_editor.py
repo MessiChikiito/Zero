@@ -10,16 +10,17 @@ from core.app_settings import save_voice_hud, voice_hud_settings, voice_style, w
 from core.editor_style import style_editor
 from core.hud_settings import HudSettings, NUMERIC_LIMITS, PANEL_WIDTH, panel_height, panel_position, position_percent
 from core.ui_theme import (
-    ACCENT, BG, BLUE, BORDER, DISPLAY_FONT, ERROR_COLOR, PANEL, SIGNAL, SURFACE, TEXT, YELLOW, color_profiles,
+    ACCENT, BORDER, DISPLAY_FONT, HUD_ERROR, HUD_LISTEN, HUD_PANEL, HUD_SIGNAL, HUD_WARN,
+    SIGNAL, SURFACE, TEXT, color_profiles, hud_color,
 )
 from core.voice_hud import VoicePanelView, monitor_bounds, monitor_choices, paint_voice_edge
 
 
 PREVIEW_STATES = {
-    "Escucha": ("Escuchando", "Di una frase entrenada.", "listen", "BLUE", BLUE),
-    "Pregunta": ("¿Confirmas la orden?", "Di «sí» o «no».", "question", "YELLOW", YELLOW),
-    "Resultado": ("Listo", "La orden se completó.", "success", "SIGNAL", SIGNAL),
-    "Error": ("Acción pendiente", "No pude completar la orden.", "error", "ERROR_COLOR", ERROR_COLOR),
+    "Escucha": ("Escuchando", "Di una frase entrenada.", "listen", "HUD_LISTEN", HUD_LISTEN),
+    "Pregunta": ("¿Confirmas la orden?", "Di «sí» o «no».", "question", "HUD_WARN", HUD_WARN),
+    "Resultado": ("Listo", "La orden se completó.", "success", "HUD_SIGNAL", HUD_SIGNAL),
+    "Error": ("Acción pendiente", "No pude completar la orden.", "error", "HUD_ERROR", HUD_ERROR),
 }
 _DIRECTION_LABELS = {"right": "Desde la derecha", "left": "Desde la izquierda",
                      "up": "Desde arriba", "down": "Desde abajo", "fade": "Solo fundido"}
@@ -37,8 +38,8 @@ _NUMBER_LABELS = {
 
 
 def preview_state(choice, palette):
-    status, message, mode, color, fallback = PREVIEW_STATES[choice]
-    return status, message, mode, palette.get(color, fallback)
+    status, message, mode, color, _ = PREVIEW_STATES[choice]
+    return status, message, mode, hud_color(palette, color)
 
 
 class VoiceHudEditor:
@@ -123,7 +124,7 @@ class VoiceHudEditor:
                      textvariable=self.preview_choice).pack(side="right")
         ttk.Combobox(header, state="readonly", values=("Pantalla", "Detalle"), width=10,
                      textvariable=self.preview_mode).pack(side="right", padx=(0, 6))
-        self.canvas = tk.Canvas(parent, width=490, height=380, bg=PANEL,
+        self.canvas = tk.Canvas(parent, width=490, height=380, bg=HUD_PANEL,
                                 highlightbackground=BORDER, highlightthickness=1, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.refresh_preview)
@@ -231,7 +232,7 @@ class VoiceHudEditor:
 
     def _choose_color(self):
         profiles, selected = color_profiles()
-        initial = self.variables["edge_color"].get() or profiles[selected]["SIGNAL"]
+        initial = self.variables["edge_color"].get() or hud_color(profiles[selected], "HUD_SIGNAL")
         _, color = colorchooser.askcolor(initialcolor=initial, parent=self.window)
         if color:
             self.variables["edge_color"].set(color)
@@ -276,7 +277,7 @@ class VoiceHudEditor:
         self.feedback.set("Cambios sin guardar" if dirty else "")
         profiles, selected = color_profiles()
         palette = profiles[selected]
-        edge_color = settings.edge_color or palette["SIGNAL"]
+        edge_color = settings.edge_color or hud_color(palette, "HUD_SIGNAL")
         self.swatch.configure(background=edge_color)
         self.canvas.delete("scene")
         status, message, mode, color = preview_state(self.preview_choice.get(), palette)
@@ -293,7 +294,9 @@ class VoiceHudEditor:
             scale = min(settings.scale_pct / 100, (width - 44) / PANEL_WIDTH, (height - 44) / base_height)
             panel_x, panel_y = (width - PANEL_WIDTH * scale) / 2, (height - base_height * scale) / 2
             self.readout.set(f"Tamaño {settings.scale_pct} % · Opacidad {round(opacity * 100)} %")
-        self.panel.configure(settings, palette, scale, backdrop=_SCREEN_BG if self._screen else PANEL, opacity=opacity)
+        self.panel.configure(settings, palette, scale,
+                             backdrop=_SCREEN_BG if self._screen else hud_color(palette, "HUD_PANEL"),
+                             opacity=opacity)
         self.panel.move(panel_x, panel_y)
         self.canvas.tag_raise(self.panel.TAG)
         self.panel.set_state(status, message, mode)

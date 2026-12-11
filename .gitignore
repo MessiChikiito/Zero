@@ -3,6 +3,8 @@
 
 # Entornos virtuales y cachés de Python
 venv/
+venv312/
+venv313/
 __pycache__/
 *.pyc
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 import core.app_settings as app_settings
+import core.settings_migration as settings_migration
 import zero_chat
 
 
@@ -55,6 +56,69 @@ class AppSettingsTests(unittest.TestCase):
     def test_only_booleans_are_accepted(self):
         self.path.write_text(json.dumps({"log_enabled": "si"}), encoding="utf-8")
         self.assertTrue(app_settings.activity_log_enabled())
+
+
+class SettingsMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.base = Path(self._temp.name)
+        self.legacy = self.base / "legacy"
+        self.target = self.base / "real"
+        self.legacy.mkdir()
+
+    def _write(self, root, name, data):
+        root.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(json.dumps(data), encoding="utf-8")
+
+    def test_missing_files_are_copied_without_overwriting_the_current_colors(self):
+        self._write(self.legacy, "settings-v1.json", {"voice_style": "swarm"})
+        self._write(self.legacy, "discord-tas-v1.json", {"sequence": 1})
+        (self.legacy / "wake-profile-v1.npy").write_bytes(b"datos")
+        self._write(self.target, "colors-v1.json", {"active": "Bosque oliva", "custom": {}})
+
+        migrated = settings_migration.migrate_store_settings(self.target, [self.legacy])
+
+        self.assertTrue(migrated)
+        self.assertEqual(
+            json.loads((self.target / "settings-v1.json").read_text(encoding="utf-8")), {"voice_style": "swarm"},
+        )
+        self.assertEqual((self.target / "wake-profile-v1.npy").read_bytes(), b"datos")
+        self.assertEqual(
+            json.loads((self.target / "colors-v1.json").read_text(encoding="utf-8"))["active"], "Bosque oliva",
+        )
+        self.assertTrue((self.target / settings_migration.MARKER).exists())
+
+    def test_voice_settings_keep_legacy_aliases_and_real_new_choices(self):
+        self._write(self.legacy, "voice-settings-v1.json", {
+            "trace": True, "aliases": {"abre discord": ["abre el discord"]},
+            "acoustic_only": False, "wake_monitor": "primary", "push_to_talk": "",
+        })
+        self._write(self.target, "voice-settings-v1.json", {
+            "trace": None, "aliases": {}, "acoustic_only": True, "wake_monitor": "any", "push_to_talk": "F8",
+        })
+
+        settings_migration.migrate_store_settings(self.target, [self.legacy])
+
+        merged = json.loads((self.target / "voice-settings-v1.json").read_text(encoding="utf-8"))
+        self.assertEqual(merged["aliases"], {"abre discord": ["abre el discord"]})
+        self.assertEqual(merged["wake_monitor"], "primary")
+        self.assertFalse(merged["acoustic_only"])
+        self.assertTrue(merged["trace"])
+        self.assertEqual(merged["push_to_talk"], "F8")
+
+    def test_migration_runs_only_once(self):
+        self._write(self.legacy, "settings-v1.json", {"voice_style": "swarm"})
+        settings_migration.migrate_store_settings(self.target, [self.legacy])
+        self._write(self.target, "settings-v1.json", {"voice_style": "comet"})
+        self._write(self.legacy, "late-v1.json", {"late": True})
+
+        self.assertFalse(settings_migration.migrate_store_settings(self.target, [self.legacy]))
+
+        self.assertEqual(
+            json.loads((self.target / "settings-v1.json").read_text(encoding="utf-8")), {"voice_style": "comet"},
+        )
+        self.assertFalse((self.target / "late-v1.json").exists())
 
 
 class LogGateTests(unittest.TestCase):
