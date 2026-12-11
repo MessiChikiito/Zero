@@ -34,6 +34,20 @@ MAX_DURATION_RATIO = 1.35
 COMMAND_MARGIN = 0.02
 
 
+def has_voice(audio: bytes, rate: int) -> bool:
+    """Energía sostenida sobre el ruido de fondo: un clic de tecla no cuenta."""
+    if rate < 12000 or len(audio) % 2:
+        return False
+    signal = np.frombuffer(audio, dtype="<i2").astype(np.float32)
+    window = max(1, rate // 50)
+    frames = signal[: len(signal) // window * window].reshape(-1, window)
+    if len(frames) < 4:
+        return False
+    levels = np.sqrt(np.mean(frames ** 2, axis=1))
+    threshold = max(48.0, float(np.percentile(levels, 20)) * 2.2)
+    return int(np.count_nonzero(levels >= threshold)) >= 4
+
+
 @lru_cache(maxsize=4)
 def _spectral_filters(rate: int, fft_size: int) -> tuple[np.ndarray, np.ndarray]:
     frequencies = np.fft.rfftfreq(fft_size, 1 / rate)

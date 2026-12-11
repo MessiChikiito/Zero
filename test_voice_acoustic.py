@@ -279,7 +279,9 @@ class AcousticVoiceTests(unittest.TestCase):
 
         audio = Mock()
         stream = Mock()
-        stream.read.side_effect = [(bytes(1600), False)] * 13 + [EndOfAudio()]
+        # Bloques con voz: la última liberación debe distinguirse de un toque vacío.
+        voiced = bytes(800) + (2000).to_bytes(2, "little", signed=True) * 400
+        stream.read.side_effect = [(voiced, False)] * 13 + [EndOfAudio()]
         audio.RawInputStream.return_value = nullcontext(stream)
         wake, push, received = Mock(), Mock(), Mock()
         held = Mock(side_effect=[(1, state) for state in
@@ -309,7 +311,65 @@ class AcousticVoiceTests(unittest.TestCase):
         self.assertEqual([call.args for call in push.call_args_list], [(False,), (True,), (False,), (False,)])
         self.assertEqual([call.args[0] for call in received.call_args_list],
                          [DISCORD_CALL, f"{DISCORD_CALL} en juegos", PLAY_OPERA_MUSIC, wake_word.PUSH_TO_TALK_MISSED])
-        self.assertEqual([len(call.args[0]) for call in recognize.call_args_list], [3200] * 4)
+        # Cada clip incluye el audio anterior a la tecla, los bloques mantenidos y el del soltar.
+        self.assertEqual([len(call.args[0]) for call in recognize.call_args_list], [4800, 11200, 12800, 12800])
+
+    def test_push_to_talk_keeps_a_command_released_between_polls(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, received = Mock(), Mock(), Mock()
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 4 + [EndOfAudio()]
+        # El toque dura un solo bloque; el anterior queda como audio previo.
+        held = Mock(side_effect=[(1, False), (1, False), (1, True), (1, False)])
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio") as compare_wake,
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.transcribe"),
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            patch.object(voice_acoustic, "recognize_command", return_value="abre steam") as recognize,
+            self.assertRaises(EndOfAudio),
+        ):
+            wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(), push_to_talk=held)
+
+        compare_wake.assert_not_called()
+        recognize.assert_called_once()
+        self.assertEqual(len(recognize.call_args.args[0]), 6400)
+        self.assertEqual([call.args[0] for call in received.call_args_list], ["abre steam"])
+
+    def test_push_to_talk_stays_silent_when_the_key_was_not_used_to_dictate(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio, stream, received = Mock(), Mock(), Mock()
+        audio.RawInputStream.return_value = nullcontext(stream)
+        stream.read.side_effect = [(bytes(1600), False)] * 4 + [EndOfAudio()]
+        held = Mock(side_effect=[(1, True), (1, True), (1, False), (1, False)])
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio"),
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.transcribe"),
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            patch.object(voice_acoustic, "recognize_command", return_value=None),
+            self.assertRaises(EndOfAudio),
+        ):
+            wake_word.listen_for_wake_word(Mock(), received, Mock(), threading.Event(), push_to_talk=held)
+
+        # Suprimir usado para borrar texto no muestra «Orden sin reconocer».
+        self.assertEqual([call.args[0] for call in received.call_args_list], [wake_word.PUSH_TO_TALK_EMPTY])
 
     def test_push_to_talk_ignores_room_noise_around_the_trained_phrase(self):
         from contextlib import nullcontext

@@ -261,10 +261,41 @@ class ZeroBrowserTests(unittest.TestCase):
 
         browser = ZeroBrowser()
         with mock.patch("core.zero_browser.subprocess.Popen") as start:
-            for action in ("pause", "resume", "next", "previous"):
+            for action in ("pause", "resume", "next", "previous", "volume_up", "volume_down"):
                 self.assertEqual(browser.request(action)[1], "error")
             self.assertFalse(browser.close())
         start.assert_not_called()
+
+    def test_volume_changes_happen_in_the_player_without_taking_focus(self):
+        from core import zero_browser
+
+        window = mock.Mock()
+        window.get_current_url.return_value = "https://music.youtube.com/watch?v=khnokW3Mw24"
+        window.evaluate_js.return_value = 60
+        with mock.patch.object(zero_browser, "_reveal") as reveal:
+            message, status = zero_browser._browser_action(window, "volume_up", None)
+        self.assertEqual(status, "verified")
+        self.assertIn("60%", message)
+        self.assertIn("+10", window.evaluate_js.call_args.args[0])
+        reveal.assert_not_called()
+        window.show.assert_not_called()
+
+        window.evaluate_js.reset_mock()
+        window.evaluate_js.return_value = 20
+        message, status = zero_browser._browser_action(window, "volume_down", None)
+        self.assertEqual(status, "verified")
+        self.assertIn("20%", message)
+        self.assertIn("-10", window.evaluate_js.call_args.args[0])
+
+    def test_volume_reports_when_the_player_has_no_track(self):
+        from core import zero_browser
+
+        window = mock.Mock()
+        window.get_current_url.return_value = "https://music.youtube.com/"
+        window.evaluate_js.return_value = None
+        message, status = zero_browser._browser_action(window, "volume_up", None)
+        self.assertEqual(status, "error")
+        self.assertIn("volumen", message)
 
     def test_show_answers_before_a_slow_song_request_finishes(self):
         import time

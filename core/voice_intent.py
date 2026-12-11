@@ -252,6 +252,8 @@ RESUME_OPERA_TRACK = "reproduce la musica"
 NEXT_OPERA_TRACK = "siguiente cancion"
 PREVIOUS_OPERA_TRACK = "cancion anterior"
 SHOW_OPERA_TRACK = "abre reproductor de musica"
+VOLUME_UP_MUSIC = "sube el volumen de la musica"
+VOLUME_DOWN_MUSIC = "baja el volumen de la musica"
 MUSIC_MORE = "siguiente"
 OPERA_TRACK_ACTIONS = {
     PAUSE_OPERA_TRACK: "pause",
@@ -260,6 +262,8 @@ OPERA_TRACK_ACTIONS = {
     PREVIOUS_OPERA_TRACK: "previous",
     # Abrir el reproductor y «abre música» eran dos órdenes iguales: se queda una.
     SHOW_OPERA_TRACK: "maximize",
+    VOLUME_UP_MUSIC: "volume_up",
+    VOLUME_DOWN_MUSIC: "volume_down",
 }
 OPEN_NETFLIX_MESSI = "abre netflix.com"
 
@@ -291,6 +295,20 @@ _TRACK_CONTROLS = {
     "pon la anterior": PREVIOUS_OPERA_TRACK,
     "pon la cancion anterior": PREVIOUS_OPERA_TRACK,
     "vuelve a la cancion anterior": PREVIOUS_OPERA_TRACK,
+    VOLUME_UP_MUSIC: VOLUME_UP_MUSIC,
+    "sube el volumen de youtube music": VOLUME_UP_MUSIC,
+    "sube el volumen de yt music": VOLUME_UP_MUSIC,
+    "sube el volumen de zero": VOLUME_UP_MUSIC,
+    "sube el volumen del reproductor": VOLUME_UP_MUSIC,
+    "sube el volumen de la musica de zero": VOLUME_UP_MUSIC,
+    "subele el volumen a la musica": VOLUME_UP_MUSIC,
+    VOLUME_DOWN_MUSIC: VOLUME_DOWN_MUSIC,
+    "baja el volumen de youtube music": VOLUME_DOWN_MUSIC,
+    "baja el volumen de yt music": VOLUME_DOWN_MUSIC,
+    "baja el volumen de zero": VOLUME_DOWN_MUSIC,
+    "baja el volumen del reproductor": VOLUME_DOWN_MUSIC,
+    "baja el volumen de la musica de zero": VOLUME_DOWN_MUSIC,
+    "bajale el volumen a la musica": VOLUME_DOWN_MUSIC,
 }
 
 _GENERAL_MUSIC = re.compile(

@@ -107,6 +107,22 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual(sum(1 for command in OPERA_TRACK_ACTIONS
                              if OPERA_TRACK_ACTIONS[command] in {"show", "maximize"}), 1)
 
+    def test_youtube_music_volume_orders(self):
+        from core.voice_intent import OPERA_TRACK_ACTIONS, VOLUME_DOWN_MUSIC, VOLUME_UP_MUSIC
+
+        self.assertEqual(OPERA_TRACK_ACTIONS[VOLUME_UP_MUSIC], "volume_up")
+        self.assertEqual(OPERA_TRACK_ACTIONS[VOLUME_DOWN_MUSIC], "volume_down")
+        for phrase in ("Sube el volumen de la música", "Sube el volumen de YouTube Music",
+                       "Sube el volumen de Zero", "Sube el volumen del reproductor"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(spoken_command(phrase), VOLUME_UP_MUSIC)
+        for phrase in ("Baja el volumen de la música", "Baja el volumen de YouTube Music",
+                       "Baja el volumen de Zero", "Baja el volumen del reproductor"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(spoken_command(phrase), VOLUME_DOWN_MUSIC)
+        self.assertIn(VOLUME_UP_MUSIC, editable_commands())
+        self.assertIn(VOLUME_DOWN_MUSIC, editable_commands())
+
     def test_next_page_command_is_only_a_choice_for_the_song_list(self):
         from core.voice_intent import MUSIC_MORE
 

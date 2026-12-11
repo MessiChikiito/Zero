@@ -6,6 +6,7 @@ import itertools
 import queue
 import string
 import threading
+import time
 from concurrent.futures import Future, TimeoutError
 from contextlib import contextmanager
 
@@ -19,6 +20,13 @@ RESERVED = {"Ctrl+Alt+Z", "Ctrl+Shift+Z", "Alt+F4"}
 WM_HOTKEY = 0x0312
 MOD_NOREPEAT = 0x4000
 PUSH_TO_TALK_ID = object()
+# Pulsar para hablar no se registra en Windows: se sondea la tecla para que
+# siga funcionando normalmente en el resto de aplicaciones.
+POLL_IDLE = 0.03
+POLL_PUSH = 0.008
+# Un toque normal (borrar texto con Suprimir) no debe abrir el dictado.
+MIN_HOLD = 0.15
+KEY_DOWN = 0x8000
 
 
 def normalize_hotkey(text, *, push_to_talk=False):
@@ -46,6 +54,9 @@ class TASHotkeys:
         self._requests = queue.Queue()
         self._ids = itertools.count(1)
         self._held_token = None
+        self._pressed_at = 0.0
+        self._push = None
+        self._push_lock = threading.Lock()
         self._closed = threading.Event()
         self._thread = threading.Thread(target=self._listen, name="zero-tas-hotkeys", daemon=True)
         self._thread.start()
@@ -59,7 +70,11 @@ class TASHotkeys:
     def push_to_talk_state(self):
         binding = self._bindings.get(PUSH_TO_TALK_ID)
         token = binding[0] if binding else None
-        return token, token is not None and self._held_token == token
+        if token is None:
+            return None, False
+        with self._push_lock:
+            held = self._held_token == token and time.monotonic() - self._pressed_at >= MIN_HOLD
+        return token, held
 
     @contextmanager
     def change(self, sequence_id, hotkey):
@@ -68,6 +83,10 @@ class TASHotkeys:
         if previous and previous[1] == hotkey:
             yield
             return
+        # Pulsar para hablar ya no lo registra Windows: el choque se evita aquí.
+        if hotkey and any(other != sequence_id and bound == hotkey
+                          for other, (_, bound) in self._bindings.items()):
+            raise ValueError(f"{hotkey} ya está en uso por otro atajo.")
         token = None
         if hotkey:
             token = next(self._ids)
@@ -110,42 +129,47 @@ class TASHotkeys:
         try:
             while not self._closed.is_set():
                 try:
-                    token, sequence_id, hotkey, result = self._requests.get(timeout=0.03)
+                    timeout = POLL_PUSH if self._push is not None else POLL_IDLE
+                    token, sequence_id, hotkey, result = self._requests.get(timeout=timeout)
                 except queue.Empty:
                     pass
                 else:
                     if result.set_running_or_notify_cancel():
                         try:
-                            if hotkey:
+                            if hotkey and sequence_id is PUSH_TO_TALK_ID:
+                                *mods, key = hotkey.split("+")
+                                vk = (PUSH_TO_TALK_KEYS[key] if not mods else KEYS[key])
+                                with self._push_lock:
+                                    self._push = (token, vk, tuple(MODIFIERS[mod][1] for mod in mods))
+                                    self._held_token = None
+                                    self._pressed_at = 0.0
+                                success = True
+                            elif hotkey:
                                 *mods, key = hotkey.split("+")
                                 flags = MOD_NOREPEAT | sum(MODIFIERS[mod][0] for mod in mods)
-                                vk = (PUSH_TO_TALK_KEYS[key] if sequence_id is PUSH_TO_TALK_ID and not mods
-                                      else KEYS[key])
-                                success = bool(user32.RegisterHotKey(None, token, flags, vk))
+                                success = bool(user32.RegisterHotKey(None, token, flags, KEYS[key]))
                                 if success:
-                                    registered[token] = (sequence_id, vk, tuple(MODIFIERS[mod][1] for mod in mods))
+                                    registered[token] = (sequence_id, KEYS[key],
+                                                         tuple(MODIFIERS[mod][1] for mod in mods))
                             else:
                                 success = bool(user32.UnregisterHotKey(None, token))
                                 registered.pop(token, None)
                                 pending.discard(token)
                                 if self._held_token == token:
                                     self._held_token = None
+                                with self._push_lock:
+                                    if self._push is not None and self._push[0] == token:
+                                        self._push = None
                             result.set_result(success)
                         except Exception as exc:
                             result.set_exception(exc)
 
+                self._poll_push_to_talk(user32)
                 while user32.PeekMessageW(ctypes.byref(message), None, WM_HOTKEY, WM_HOTKEY, 1):
                     token = message.wParam
                     if token in registered:
                         sequence_id, _, _ = registered[token]
-                        if sequence_id is PUSH_TO_TALK_ID:
-                            self._held_token = token
-                        else:
-                            pending.add(token)
-                if self._held_token is not None:
-                    _, vk, modifiers = registered[self._held_token]
-                    if not all(user32.GetAsyncKeyState(key) & 0x8000 for key in (vk, *modifiers)):
-                        self._held_token = None
+                        pending.add(token)
                 for token in tuple(pending):
                     sequence_id, vk, _ = registered[token]
                     # Suelta los modificadores físicos antes de que TAS inyecte sus teclas.
@@ -153,6 +177,24 @@ class TASHotkeys:
                         pending.remove(token)
                         self._on_hotkey(sequence_id, token)
         finally:
-            self._held_token = None
+            with self._push_lock:
+                self._push = None
+                self._held_token = None
+                self._pressed_at = 0.0
             for token in registered:
                 user32.UnregisterHotKey(None, token)
+
+    def _poll_push_to_talk(self, user32):
+        """Sondea la tecla sin reservarla: la tecla sigue funcionando en Windows."""
+        push = self._push
+        if push is None:
+            return
+        token, vk, modifiers = push
+        with self._push_lock:
+            if self._held_token == token:
+                if not user32.GetAsyncKeyState(vk) & KEY_DOWN:
+                    self._held_token = None
+            elif (user32.GetAsyncKeyState(vk) & KEY_DOWN
+                    and all(user32.GetAsyncKeyState(key) & KEY_DOWN for key in modifiers)):
+                self._held_token = token
+                self._pressed_at = time.monotonic()

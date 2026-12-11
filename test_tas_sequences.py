@@ -100,28 +100,25 @@ class TASHotkeyTests(unittest.TestCase):
                 normalize_hotkey(hotkey)
         self.assertEqual(normalize_hotkey("shift + alt + f5"), "Alt+Shift+F5")
 
-    def test_push_to_talk_tracks_the_registered_key_without_running_tas(self):
+    @staticmethod
+    def _wait_push_state(hotkeys, expected, timeout=1):
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if hotkeys.push_to_talk_state() == expected:
+                return True
+            time.sleep(0.005)
+        return False
+
+    def test_push_to_talk_listens_without_hijacking_the_key(self):
         from core.tas_hotkeys import PUSH_TO_TALK_ID
 
-        messages = Queue()
-        states = Queue()
-        released = Event()
+        pressed = Event()
         delivered = Mock()
         user32 = Mock()
-
-        def peek(message, *_):
-            if messages.empty():
-                return False
-            message._obj.wParam = messages.get_nowait()
-            return True
-
-        def key_state(vk):
-            self.assertEqual(vk, 0x2E)
-            states.put(not released.is_set())
-            return 0 if released.is_set() else 0x8000
-
-        user32.PeekMessageW.side_effect = peek
-        user32.GetAsyncKeyState.side_effect = key_state
+        user32.PeekMessageW.return_value = False
+        user32.GetAsyncKeyState.side_effect = lambda _vk: 0x8000 if pressed.is_set() else 0
         with patch("core.tas_hotkeys.ctypes.windll.user32", user32):
             hotkeys = TASHotkeys(delivered)
             try:
@@ -130,17 +127,15 @@ class TASHotkeyTests(unittest.TestCase):
                 self.assertEqual(normalize_hotkey("F6", push_to_talk=True), "F6")
                 with hotkeys.change(PUSH_TO_TALK_ID, normalize_hotkey("Delete", push_to_talk=True)):
                     pass
-                user32.RegisterHotKey.assert_called_once_with(None, 1, 0x4000, 0x2E)
+                # Windows no reserva la tecla: la sigue usando el resto del sistema.
+                user32.RegisterHotKey.assert_not_called()
                 self.assertEqual(hotkeys.push_to_talk_state(), (1, False))
-                messages.put(1)
-                self.assertTrue(states.get(timeout=1))
-                self.assertEqual(hotkeys.push_to_talk_state(), (1, True))
 
-                released.set()
-                with hotkeys.change("a", "Ctrl+Alt+M"):
-                    pass
-                with hotkeys.change("a", ""):
-                    pass
+                pressed.set()
+                self.assertTrue(self._wait_push_state(hotkeys, (1, True)))
+                pressed.clear()
+                self.assertTrue(self._wait_push_state(hotkeys, (1, False)))
+                # Un toque rápido (borrar texto) no llega a dictar nada en Zero.
                 self.assertEqual(hotkeys.push_to_talk_state(), (1, False))
                 delivered.assert_not_called()
             finally:
