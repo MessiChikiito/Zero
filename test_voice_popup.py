@@ -332,6 +332,41 @@ class VoicePopupTests(unittest.TestCase):
         popup.hide()
         self.assertTrue(all(window.state() == "withdrawn" for window, _, _ in popup._side_edges.windows))
 
+    def test_reactive_figure_uses_the_active_color_profile(self):
+        popup = VoicePopup(self.root)
+        palette = {
+            "PANEL": "#10231e", "SIGNAL": "#9ddb65", "TEXT": "#e9f7ef", "ACCENT": "#bbff66",
+            "FIGURE": "#ff3355", "FIGURE_ACCENT": "#33ff99", "FIGURE_BACKDROP": "#001122",
+        }
+        with patch("core.ui_theme.color_profiles", return_value=({"prueba": palette}, "prueba")):
+            popup.show()
+        self.root.update()
+        self.assertEqual(popup._view._palette["FIGURE"], "#ff3355")
+        self.assertEqual(popup._view._palette["FIGURE_ACCENT"], "#33ff99")
+        self.assertEqual(popup._view._palette["FIGURE_BACKDROP"], "#001122")
+        popup.hide()
+
+    def test_indicator_paints_with_its_own_colors_not_the_interface_ones(self):
+        popup = VoicePopup(self.root)
+        palette = {
+            "PANEL": "#101010", "SIGNAL": "#202020", "TEXT": "#303030", "MUTED": "#404040",
+            "BORDER": "#505050", "ACCENT": "#606060", "BLUE": "#707070", "YELLOW": "#808080",
+            "ERROR_COLOR": "#909090",
+            "HUD_PANEL": "#010203", "HUD_BORDER": "#040506", "HUD_TEXT": "#070809",
+            "HUD_MUTED": "#0a0b0c", "HUD_SIGNAL": "#0d0e0f", "HUD_LISTEN": "#101112",
+            "FIGURE": "#ff3355", "FIGURE_ACCENT": "#33ff99", "FIGURE_BACKDROP": "#001122",
+        }
+        with patch("core.ui_theme.color_profiles", return_value=({"prueba": palette}, "prueba")):
+            popup.show()
+        self.root.update()
+        view = popup._view
+        self.assertEqual(view.frame_fill, "#010203")
+        self.assertEqual(view.frame_stroke, "#040506")
+        self.assertEqual(view._text_color, "#070809")
+        self.assertEqual(view._muted_color, "#0a0b0c")
+        self.assertEqual(popup._listen_color, "#101112")
+        popup.hide()
+
     def test_custom_layout_controls_monitor_position_and_overlays(self):
         layout = HudSettings(monitor="primary", x_pct=0, y_pct=100, padding_x=12, padding_y=20,
                              scale_pct=125, show_edges=False, show_figure=False, motion=False)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from itertools import combinations, product
-from math import cos, hypot, sin, sqrt, tau
+from math import cos, hypot, pi, sin, sqrt, tau
 from random import Random
 
 from PIL import Image, ImageDraw, ImageOps
@@ -18,6 +18,10 @@ STYLES = {
     "icosahedron": "Icosaedro",
     "crystal": "Cristal flotante",
     "sphere": "Esfera de fotones",
+    "pulse": "Pulso radial",
+    "helix": "Hélice de luz",
+    "torus": "Anillo orbital",
+    "vortex": "Vórtice",
 }
 DEFAULT_STYLE = "sphere"
 BACKDROP = "#102122"
@@ -31,6 +35,10 @@ _PALETTES = {
     "icosahedron": ((181, 255, 128), (73, 210, 174)),
     "crystal": ((165, 255, 170), (55, 143, 104)),
     "sphere": ((182, 255, 139), (84, 211, 165)),
+    "pulse": ((255, 210, 122), (255, 120, 160)),
+    "helix": ((170, 245, 255), (86, 180, 255)),
+    "torus": ((215, 190, 255), (120, 140, 255)),
+    "vortex": ((255, 180, 120), (230, 90, 140)),
 }
 _phi = (1 + sqrt(5)) / 2
 _CUBE = tuple(product((-1, 1), repeat=3))
@@ -49,21 +57,43 @@ _rng = Random(45)
 _STARS = tuple((_rng.random(), _rng.random(), _rng.random()) for _ in range(106))
 
 
-@lru_cache(maxsize=16)
-def _underlay(size, palette):
+def _rgb(value, fallback):
+    if isinstance(value, str):
+        text = value.strip().lstrip("#")
+        if len(text) == 6:
+            try:
+                return tuple(int(text[index:index + 2], 16) for index in (0, 2, 4))
+            except ValueError:
+                pass
+    return fallback
+
+
+@lru_cache(maxsize=24)
+def _underlay(size, palette, backdrop):
     mask = ImageOps.invert(Image.radial_gradient("L")).point(lambda value: round(46 * (value / 255) ** 2))
     mask = mask.resize(size, Image.Resampling.BILINEAR)
-    return Image.composite(Image.new("RGB", size, palette), Image.new("RGB", size, BACKDROP), mask)
+    return Image.composite(Image.new("RGB", size, palette), Image.new("RGB", size, backdrop), mask)
 
 
-def render(style, size, time, level):
-    """Crea un frame antialias con rotación y respuesta de amplitud independientes."""
+def render(style, size, time, level, colors=None):
+    """Crea un frame antialias con rotación y respuesta de amplitud independientes.
+
+    ``colors`` permite que el indicador use la paleta activa (FIGURA, FIGURA_ACCENT
+    y FIGURA_BACKDROP); sin él se conservan los colores propios de cada estilo.
+    """
     style = style if style in STYLES else DEFAULT_STYLE
     level = min(1.0, max(0.0, level))
     width, height = size
     supersampled = (width * 2, height * 2)
-    main, accent = _PALETTES[style]
-    frame = _underlay(supersampled, accent).copy()
+    if colors:
+        main = _rgb(colors.get("FIGURE"), _rgb(colors.get("ACCENT"), _PALETTES[style][0]))
+        accent = _rgb(colors.get("FIGURE_ACCENT"), _rgb(colors.get("SIGNAL"), _PALETTES[style][1]))
+        backdrop = colors.get("FIGURE_BACKDROP") or colors.get("PANEL") or BACKDROP
+    else:
+        main, accent = _PALETTES[style]
+        backdrop = BACKDROP
+    highlight = tuple(round(channel + (255 - channel) * 0.72) for channel in main)
+    frame = _underlay(supersampled, accent, backdrop).copy()
     draw = ImageDraw.Draw(frame, "RGBA")
     scale = min(width / 136, height / 100) * 2
     cx, cy = width + 3 * scale * sin(time * 0.83), height + 2 * scale * cos(time * 1.08)
@@ -126,7 +156,7 @@ def render(style, size, time, level):
             if front:
                 travel = (time * (0.54 + level * 0.32) + index * 0.19) % 1
                 bead(tuple(x + (y - x) * travel for x, y in zip(start[:2], end[:2])),
-                     (235, 250, 255), 231, 1.2, True)
+                     highlight, 231, 1.2, True)
         for x, y, depth in points:
             bead((x, y), main, 198 if depth > 0 else 98, 1.4, depth > 0)
 
@@ -139,7 +169,7 @@ def render(style, size, time, level):
             color = main if k % 2 else accent
             draw.polygon([to_screen(p) for p in face], fill=(*color, 28 + k * 31))
             wire((*face, face[0]), color, 100 + k * 30, 1.1)
-        bead(tip, (224, 255, 244), 244, 1.6, True)
+        bead(tip, highlight, 244, 1.6, True)
 
     elif style == "comet":
         def orbit(moment):
@@ -156,7 +186,7 @@ def render(style, size, time, level):
         for k in range(21, 0, -1):
             fade = 1 - k / 23
             bead(orbit(time - k * 0.037), main, round(132 * fade), fade * (2.9 + 1.3 * level))
-        bead(orbit(time), (229, 242, 255), 255, 2.8 + level * 1.7, True)
+        bead(orbit(time), highlight, 255, 2.8 + level * 1.7, True)
 
     elif style == "swarm":
         for angle, phase, size_hint in _STARS:
@@ -168,6 +198,71 @@ def render(style, size, time, level):
             shine = 0.5 + 0.5 * cos(time * (2 + phase) + size_hint * tau)
             bead((x, y), main if phase > 0.35 else accent, round(75 + 170 * shine),
                  0.65 + shine * (0.85 + level * 0.42), shine > 0.83)
+
+    elif style == "pulse":
+        for ring in range(6):
+            phase = (time * 0.55 + ring / 6) % 1
+            reach = radius * (0.3 + 1.05 * phase)
+            alpha = round(max(20, 210 * (1 - phase)) * (0.55 + level * 0.5))
+            points = [(reach * cos(angle), reach * 0.68 * sin(angle))
+                      for angle in (k * tau / 72 for k in range(73))]
+            wire(points, main if ring % 2 else accent, min(255, alpha), 1.3 if ring % 2 else 0.9)
+        bead((0, 0), highlight, round(200 + 55 * level), 2.2 + level * 2.4, True)
+        for k in range(9):
+            angle = time * 1.5 + k * tau / 9
+            bead((cos(angle) * radius * 0.34, sin(angle) * radius * 0.24),
+                 accent, round(170 + 60 * level), 0.8 + level * 0.9)
+
+    elif style == "helix":
+        steps = 110
+        for strand in (0, pi):
+            points = []
+            for k in range(steps + 1):
+                u = k / steps
+                angle = u * tau * 2.4 + time * 1.7 + strand
+                spread = 0.6 * (1 + 0.16 * level * sin(u * tau + time))
+                points.append(project(cos(angle) * spread, (u - 0.5) * 2.2,
+                                      sin(angle) * spread, radius * 0.72))
+            wire([(point[0], point[1]) for point in points],
+                 main if strand == 0 else accent, 170, 1.3)
+            for k in range(0, steps + 1, 11):
+                x, y, depth = points[k]
+                bead((x, y), main if strand == 0 else accent, 190,
+                     max(0.4, 1.0 + 0.5 * (depth + 1) + 0.4 * level), depth > 0.35)
+
+    elif style == "torus":
+        for tube in range(3):
+            points = []
+            for k in range(81):
+                u = k * tau / 80
+                v = tube * tau / 3 - time * 1.2
+                ring = 0.6 + 0.16 * cos(v) * (1 + 0.06 * level)
+                points.append(project(cos(u) * ring, sin(v) * 0.32,
+                                      sin(u) * ring, radius * 0.9))
+            wire([(point[0], point[1]) for point in points],
+                 main if tube % 2 else accent, 140, 1.0)
+        for k in range(24):
+            u = k * tau / 24 + time * 0.8
+            v = time * 1.3 + (k % 6) * tau / 6
+            ring = 0.6 + 0.16 * cos(v)
+            x, y, depth = project(cos(u) * ring, sin(v) * 0.21,
+                                  sin(u) * ring, radius * 0.9)
+            bead((x, y), main if depth > 0 else accent, 185,
+                 1.0 + max(0.0, depth) * 0.8, depth > 0.45)
+
+    elif style == "vortex":
+        for arm in range(4):
+            points = []
+            for k in range(36):
+                u = k / 35
+                angle = arm * tau / 4 + u * 3.6 + time * (1.2 + level * 0.9)
+                distance = radius * (0.1 + u * (0.98 + level * 0.12))
+                points.append((cos(angle) * distance, sin(angle) * distance * 0.66))
+            wire(points, main if arm % 2 else accent, 150, 1.1)
+            for k in range(2, 36, 5):
+                x, y = points[k]
+                bead((x, y), main if arm % 2 else accent, 175, 0.8 + (k / 35) * 1.1)
+        bead((0, 0), highlight, round(210 + 45 * level), 2.0 + level * 2.2, True)
 
     elif style == "grid":
         def point(x, z):

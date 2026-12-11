@@ -252,6 +252,61 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertEqual(voice_settings.read_settings()["wake_monitor"], "primary")
         self.assertEqual(app_settings.voice_hud_settings(), hud)
 
+    def test_settings_window_restores_when_it_was_minimized(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.window.deiconify()
+        self.root.update()
+        window.window.iconify()
+        self.root.update()
+        self.assertEqual(window.window.state(), "iconic")
+
+        window.show_voice_action(None)
+        self.root.update()
+
+        self.assertEqual(window.window.state(), "normal")
+
+    def test_apply_and_restart_saves_the_profile_and_requests_a_restart(self):
+        import core.ui_theme as ui_theme
+
+        restart = mock.Mock()
+        colors_path = Path(self._temp.name) / "colors-v1.json"
+        with mock.patch.object(ui_theme, "COLOR_PATH", colors_path):
+            window = zero_chat.SettingsWindow(self.root, on_restart=restart)
+            self.addCleanup(window.window.destroy)
+            self.assertIsNotNone(window.apply_color_button)
+            window.apply_color_button.invoke()
+
+        restart.assert_called_once_with()
+        self.assertTrue(colors_path.exists())
+
+    def test_indicator_and_interface_colors_live_in_separate_tabs(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        self.assertEqual(len(window.tabs.tabs()), 6)
+        self.assertIsNotNone(window.save_color_button)
+
+        def labels(index):
+            frame = window.window.nametowidget(window.tabs.tabs()[index])
+            found = []
+
+            def walk(widget):
+                for child in widget.winfo_children():
+                    if child.winfo_class() in {"TLabel", "Label"}:
+                        found.append(child.cget("text"))
+                    walk(child)
+
+            walk(frame)
+            return found
+
+        voice = labels(1)
+        colors = labels(2)
+        self.assertIn("Colores del indicador", voice)
+        self.assertNotIn("Colores del perfil", voice)
+        self.assertIn("Colores del perfil", colors)
+        self.assertIn("Colores de la interfaz", colors)
+        self.assertNotIn("Colores del indicador", colors)
+
     def test_log_viewer_reads_and_filters(self):
         self.logs.mkdir(parents=True, exist_ok=True)
         (self.logs / "zero_ui.log").write_text(
@@ -267,6 +322,43 @@ class SettingsWindowTests(unittest.TestCase):
         content = viewer.text.get("1.0", "end")
         self.assertIn("overlay mostrado", content)
         self.assertNotIn("servidor listo", content)
+
+
+class RestartTests(unittest.TestCase):
+    def test_restart_marks_the_request_and_closes_the_chat(self):
+        chat = mock.Mock(_restart_requested=False)
+        zero_chat.ZeroChat._restart(chat)
+        self.assertTrue(chat._restart_requested)
+        chat.root.destroy.assert_called_once_with()
+
+    def test_restart_preserves_the_launch_arguments_and_uses_the_launcher(self):
+        with (
+            mock.patch.object(zero_chat, "launcher_python", return_value=Path("pyw.exe")),
+            mock.patch.object(zero_chat, "BASE_DIR", Path("C:/Zero")),
+            mock.patch.object(zero_chat.sys, "argv", ["zero_chat.py", "--background"]),
+            mock.patch.object(zero_chat.subprocess, "Popen") as spawn,
+        ):
+            zero_chat.launch_zero_overlay()
+        command = spawn.call_args.args[0]
+        self.assertEqual(command[0], "pyw.exe")
+        self.assertEqual(Path(command[1]), Path("C:/Zero/zero_chat.py"))
+        self.assertEqual(command[2:], ["--background"])
+
+    def test_launcher_prefers_venv313_then_venv312_then_venv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            legacy = base / "venv" / "Scripts" / "pythonw.exe"
+            py312 = base / "venv312" / "Scripts" / "pythonw.exe"
+            py313 = base / "venv313" / "Scripts" / "pythonw.exe"
+            for path in (legacy, py312, py313):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"")
+            with mock.patch.object(zero_chat, "BASE_DIR", base):
+                self.assertEqual(zero_chat.launcher_python(), py313)
+                py313.unlink()
+                self.assertEqual(zero_chat.launcher_python(), py312)
+                py312.unlink()
+                self.assertEqual(zero_chat.launcher_python(), legacy)
 
 
 if __name__ == "__main__":

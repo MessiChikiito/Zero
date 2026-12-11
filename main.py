@@ -1,5 +1,10 @@
 import sys
 
+from core.settings_migration import migrate_store_settings
+
+# Antes de importar módulos que leen ajustes del disco.
+migrate_store_settings()
+
 import uvicorn
 
 from contextlib import asynccontextmanager

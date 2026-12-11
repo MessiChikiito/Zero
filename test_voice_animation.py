@@ -17,7 +17,22 @@ class VoiceAnimationTests(unittest.TestCase):
                 self.assertNotEqual(still.tobytes(), rotated.tobytes())
                 self.assertNotEqual(rotated.tobytes(), spoken.tobytes())
                 frames.add(rotated.tobytes())
-        self.assertEqual(len(frames), 8)
+        self.assertEqual(len(frames), len(STYLES))
+
+    def test_reactive_figure_uses_the_active_color_profile(self):
+        size = (122, 91)
+        default = render("sphere", size, 0.75, 0.6)
+        themed = render("sphere", size, 0.75, 0.6, {
+            "FIGURE": "#ff0000", "FIGURE_ACCENT": "#00ff00", "FIGURE_BACKDROP": "#0000ff",
+        })
+        self.assertNotEqual(default.tobytes(), themed.tobytes())
+        import numpy as np
+
+        pixels = np.asarray(themed.convert("RGB"), dtype=int)
+        reds = int(((pixels[:, :, 0] > pixels[:, :, 1] + 25) & (pixels[:, :, 0] > pixels[:, :, 2] + 25)).sum())
+        greens = int(((pixels[:, :, 1] > pixels[:, :, 0] + 25) & (pixels[:, :, 1] > pixels[:, :, 2] + 25)).sum())
+        self.assertGreater(reds, 0)
+        self.assertGreater(greens, 0)
 
     def test_galaxy_rotates_faster_as_its_orbit_shrinks(self):
         import numpy as np

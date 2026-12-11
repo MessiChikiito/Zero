@@ -1,5 +1,6 @@
+import sys
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from core import window_icon
 
@@ -23,9 +24,29 @@ class WindowIconTests(unittest.TestCase):
         with (
             patch.object(window_icon.os, "name", "nt"),
             patch.object(window_icon.ctypes, "windll", windll, create=True),
+            patch.object(window_icon, "register_app_user_model_id") as register,
         ):
             window_icon.set_app_user_model_id()
         shell32.SetCurrentProcessExplicitAppUserModelID.assert_called_once_with(window_icon.APP_ID)
+        register.assert_called_once_with(window_icon.APP_ID)
+
+    def test_app_user_model_id_registers_the_zero_icon_for_the_taskbar(self):
+        key = Mock()
+        fake_winreg = MagicMock(HKEY_CURRENT_USER="HKCU", REG_SZ=1)
+        fake_winreg.CreateKey.return_value.__enter__.return_value = key
+        icon = Mock()
+        icon.exists.return_value = True
+        with (
+            patch.dict(sys.modules, {"winreg": fake_winreg}),
+            patch.object(window_icon, "ICON_PATH", icon),
+            patch.object(window_icon.os, "name", "nt"),
+        ):
+            window_icon.register_app_user_model_id()
+        fake_winreg.CreateKey.assert_called_once_with(
+            "HKCU", rf"Software\Classes\AppUserModelId\{window_icon.APP_ID}",
+        )
+        fake_winreg.SetValueEx.assert_any_call(key, "DisplayName", 0, 1, "Zero")
+        fake_winreg.SetValueEx.assert_any_call(key, "IconUri", 0, 1, str(icon))
 
     def test_hwnd_icon_sets_the_big_and_small_taskbar_icons(self):
         with (

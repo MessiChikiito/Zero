@@ -15,6 +15,20 @@ _icon = None
 _form_icon = None
 
 
+def register_app_user_model_id(app_id=APP_ID, display_name="Zero") -> None:
+    """Registra el identificador para que la barra de tareas use el icono de Zero."""
+    if os.name != "nt" or not ICON_PATH.exists():
+        return
+    try:
+        import winreg
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{app_id}") as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, display_name)
+            winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(ICON_PATH))
+    except OSError:
+        pass
+
+
 def set_app_user_model_id(app_id=APP_ID) -> None:
     if os.name != "nt":
         return
@@ -25,6 +39,7 @@ def set_app_user_model_id(app_id=APP_ID) -> None:
         shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
     except Exception:
         pass
+    register_app_user_model_id(app_id)
 
 
 def apply_tk_icon(window, *, default=True) -> None:

@@ -104,6 +104,17 @@ En la carpeta raíz del proyecto:
 
 ```bash
 python -m venv venv
+```
+
+> Si tu `python` viene de la Microsoft Store, Windows identifica el proceso como
+> la app Python y muestra su logo en la barra de tareas. Con el Python de
+> [python.org](https://www.python.org/downloads/) el overlay usa el logo de Zero.
+> Puedes crear un entorno aparte con él y `zero.bat` lo preferirá solo:
+>
+> ```bat
+> py -3.13 -m venv venv313
+> venv313\Scripts\python.exe -m pip install -r requirements.txt
+> ```
 
 Con tu entorno virtual activo e instalados los requisitos (`pip install -r requirements.txt`), levanta la API local ejecutando:
 
@@ -128,8 +139,8 @@ servidor no está corriendo, lo arranca solo (no necesitas abrir dos terminales)
 - **Ctrl+Alt+Z** oculta/muestra la ventana.
 - En Windows, busca la **Z de Zero** en el área de notificación, dentro de `^`
   si está oculta. Un clic abre el chat. Con el botón derecho puedes abrir la
-  configuración, las secuencias TAS o salir de Zero. El icono también aparece
-  con `zero.bat --background`.
+  configuración, las secuencias TAS, reiniciar Zero o salir. El icono también
+  aparece con `zero.bat --background`.
 - Cabecera: **pill CHAT/AGENT**, cámara (captura), medio círculo (transparencia),
   ⚙ (configuración), ⋮ (menú) y ✕ (cerrar).
 - Arrastra por el encabezado para moverla y por la esquina inferior derecha para redimensionar.
@@ -138,8 +149,22 @@ servidor no está corriendo, lo arranca solo (no necesitas abrir dos terminales)
 
 El engranaje de la cabecera (también en el popup de voz) abre una sola ventana con:
 
+- **Panel de voz**: elige la figura animada (12 estilos), simúlala y edita los
+  12 colores del **indicador de voz** (figura, panel, bordes, textos y estados).
+  Un selector de estado (Escucha, Pregunta, Éxito, Error) previsualiza cada
+  modo con los mismos símbolos del indicador real («?», «✓» y «!»), y
+  «Reiniciar color» devuelve el color seleccionado al del perfil. La paleta de
+  la interfaz se edita aparte, en la pestaña **Colores**, así que cambiar una
+  no altera la otra.
+- **Colores**: perfil activo y los 15 colores de la interfaz (fondo, paneles,
+  selección, texto, botones, burbujas y avisos) con su previsualización.
+  Cada perfil guarda 27 colores: 12 del indicador y 15 de la interfaz. Las dos
+  pestañas comparten el mismo perfil, así que «Guardar perfil» y «Aplicar y
+  reiniciar» están disponibles en ambas.
 - **Ventanas** aplica la misma opacidad al chat, al panel de voz, a los demás
   paneles y a sus desplegables.
+
+Al cambiar un color o de perfil, ambas previsualizaciones se actualizan en vivo.
 
 - **Registro**: activa o desactiva el registro de actividad (`logs/zero_ui.log`) y
   el de llamadas al modelo (`logs/zero_system.log`). La traza de voz («Voz [...]»)
