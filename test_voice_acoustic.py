@@ -259,6 +259,67 @@ class AcousticVoiceTests(unittest.TestCase):
         load_transcriber.assert_called_once()
         self.assertEqual([call.args[1] for call in transcribe.call_args_list], [b"wake"])
 
+    def test_hands_free_listens_without_the_wake_word(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        session = threading.Event()
+        audio = Mock()
+        stream = Mock()
+        stream.read.side_effect = [(bytes(1600), False)] * 3 + [EndOfAudio()]
+        audio.RawInputStream.return_value = nullcontext(stream)
+        wake, received = Mock(), Mock()
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio", return_value=None) as compare,
+            patch.object(voice_acoustic, "recognize_command", return_value="abre opera"),
+            patch.object(wake_word, "read_settings",
+                         return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            with patch("core.moonshine_asr.SpeechChunks") as chunks:
+                chunks.return_value.feed.side_effect = [b"clip", None, None]
+                wake_word.listen_for_wake_word(wake, received, Mock(), session,
+                                               continuous=lambda: True)
+        wake.assert_not_called()
+        self.assertEqual([call.args[0] for call in received.call_args_list], ["abre opera"])
+        compare.assert_not_called()
+        self.assertTrue(session.is_set())
+
+    def test_without_hands_free_a_clip_needs_the_wake_word(self):
+        from contextlib import nullcontext
+
+        class EndOfAudio(BaseException):
+            pass
+
+        audio = Mock()
+        stream = Mock()
+        stream.read.side_effect = [(bytes(1600), False)] * 3 + [EndOfAudio()]
+        audio.RawInputStream.return_value = nullcontext(stream)
+        received = Mock()
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio", return_value=None),
+            patch.object(voice_acoustic, "recognize_command", return_value="abre opera") as recognize,
+            patch.object(wake_word, "read_settings",
+                         return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            with patch("core.moonshine_asr.SpeechChunks") as chunks:
+                chunks.return_value.feed.side_effect = [b"clip", None, None]
+                wake_word.listen_for_wake_word(Mock(), received, Mock(),
+                                               threading.Event(), continuous=lambda: False)
+        recognize.assert_not_called()
+        received.assert_not_called()
+
     def test_push_to_talk_matches_only_acoustic_profiles_on_release(self):
         from contextlib import nullcontext
         from core.voice_intent import DISCORD_CALL, PLAY_OPERA_MUSIC

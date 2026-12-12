@@ -243,7 +243,9 @@ Al cambiar un color o de perfil, ambas previsualizaciones se actualizan en vivo.
   en primer plano, un volumen del sistema y si Zero debe silenciar sus avisos.
   Se aplica al cambiar de ventana.
 - **Conversaciones**: guarda el chat en SQLite para buscarlo después («Ver
-  historial…» con buscador y texto completo) y permite borrarlo.
+  historial…» con buscador y texto completo) y permite borrarlo. Al reiniciar
+  Zero, el chat reaparece con los últimos mensajes de la sesión anterior entre
+  los separadores *Conversación anterior* y *Ahora*.
 - **Actividad**: resumen de los últimos 30 días con órdenes, porcentaje de
   acierto, latencia media y las órdenes que más fallan (también se puede borrar).
 - **Actualizaciones**: compara la copia local con el repositorio, lista los

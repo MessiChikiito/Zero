@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from contextlib import closing
 import time
+from contextlib import closing
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero"
 DATABASE = "chat-v1.sqlite"
 KEEP_MESSAGES = 4000
+RESTORE_MESSAGES = 20
+
+# Número de la sesión en curso; se asigna al arrancar para poder recuperar la anterior.
+CURRENT = {"session": 0}
 
 
 def _connect(folder: Path | None = None) -> sqlite3.Connection:
@@ -20,10 +24,26 @@ def _connect(folder: Path | None = None) -> sqlite3.Connection:
     connection.execute(
         "CREATE TABLE IF NOT EXISTS messages ("
         " id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,"
-        " role TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chat')"
+        " role TEXT NOT NULL, text TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'chat',"
+        " session INTEGER NOT NULL DEFAULT 0)"
     )
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
+    if "session" not in columns:
+        connection.execute("ALTER TABLE messages ADD COLUMN session INTEGER NOT NULL DEFAULT 0")
     connection.execute("CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts)")
+    connection.execute("CREATE INDEX IF NOT EXISTS messages_session ON messages(session)")
     return connection
+
+
+def begin_session(folder: Path | None = None) -> int:
+    """Abre una sesión nueva y devuelve su número."""
+    try:
+        with closing(_connect(folder)) as connection:
+            last = connection.execute("SELECT MAX(session) FROM messages").fetchone()[0] or 0
+    except (sqlite3.Error, OSError):
+        last = 0
+    CURRENT["session"] = int(last) + 1
+    return CURRENT["session"]
 
 
 def add(role, text, *, kind="chat", folder: Path | None = None) -> None:
@@ -34,8 +54,8 @@ def add(role, text, *, kind="chat", folder: Path | None = None) -> None:
     try:
         with closing(_connect(folder)) as connection:
             connection.execute(
-                "INSERT INTO messages (ts, role, text, kind) VALUES (?, ?, ?, ?)",
-                (time.time(), str(role), body[:4000], str(kind)),
+                "INSERT INTO messages (ts, role, text, kind, session) VALUES (?, ?, ?, ?, ?)",
+                (time.time(), str(role), body[:4000], str(kind), CURRENT["session"]),
             )
             connection.execute(
                 "DELETE FROM messages WHERE id <= (SELECT MAX(id) FROM messages) - ?", (KEEP_MESSAGES,)
@@ -75,6 +95,26 @@ def search(query, limit=80, folder: Path | None = None) -> list[dict]:
                 "SELECT ts, role, text, kind FROM messages WHERE text LIKE ? OR role LIKE ?"
                 " ORDER BY id DESC LIMIT ?",
                 (f"%{needle}%", f"%{needle}%", int(limit)),
+            )[::-1]
+    except (sqlite3.Error, OSError):
+        return []
+
+
+def previous_session(limit=RESTORE_MESSAGES, folder: Path | None = None) -> list[dict]:
+    """Mensajes de la última sesión cerrada, para retomar la conversación al arrancar."""
+    current = CURRENT["session"]
+    try:
+        with closing(_connect(folder)) as connection:
+            row = connection.execute(
+                "SELECT MAX(session) FROM messages WHERE session < ?", (current,)
+            ).fetchone()
+            if not row or row[0] is None:
+                return []
+            return _rows(
+                connection,
+                "SELECT ts, role, text, kind FROM messages WHERE session = ?"
+                " ORDER BY id DESC LIMIT ?",
+                (row[0], int(limit)),
             )[::-1]
     except (sqlite3.Error, OSError):
         return []

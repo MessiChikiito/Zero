@@ -243,7 +243,7 @@ def _acoustic_followup(prompt, command):
 
 def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, is_busy=None, *,
                          music_titles=False, ai_active=None, music_selection=None, on_music_choice=None,
-                         push_to_talk=None, on_push_to_talk=None):
+                         push_to_talk=None, on_push_to_talk=None, continuous=None):
     try:
         import numpy as np
         import sounddevice as audio
@@ -460,6 +460,19 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                         push_started = False
                         push_clip = None
                         continue
+                    if continuous is not None and not diagnostic and pending_prompt is None:
+                        # Manos libres: se escucha sin «Oye Zero» y el silencio no cierra la sesión.
+                        try:
+                            always_on = bool(continuous())
+                        except Exception:
+                            always_on = False
+                        if always_on:
+                            deadline = now + COMMAND_TIMEOUT
+                            idle_notified = False
+                            if session is not None and not session.is_set():
+                                session.set()
+                            if not active:
+                                active = True
                     if active and (diagnostic or (session is not None and not session.is_set())):
                         active = False
                         pending_prompt = None

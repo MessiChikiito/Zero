@@ -3736,6 +3736,7 @@ class ZeroChat:
             self._restore_push_to_talk()
         self.root.bind("<Destroy>", self._on_root_destroyed, add="+")
         self._drain_job = self.root.after(40, self._drain)
+        self._restore_previous_chat()
         self._app_profiles = self._load_app_profiles()
         self._watch_app_profiles()
         if self.voice_enabled and self._handsfree_wanted():
@@ -3743,6 +3744,27 @@ class ZeroChat:
 
         if not background:
             self._start_backend()
+
+    def _restore_previous_chat(self) -> None:
+        """Retoma al abrir el chat la conversación de la sesión anterior."""
+        try:
+            from core import chat_history
+            from core.app_settings import chat_history_enabled
+
+            chat_history.begin_session()
+            if not chat_history_enabled():
+                return
+            messages = chat_history.previous_session()
+        except Exception:
+            return
+        if not messages:
+            return
+        self._append("— Conversación anterior —", "recalled", remember=False)
+        for message in messages:
+            tag = message["kind"] if message["kind"] in {"user", "assistant", "error"} else "system"
+            self._append(message["text"], tag, remember=False)
+        self._append("— Ahora —", "recalled", remember=False)
+        log(f"Chat restaurado con {len(messages)} mensajes de la sesión anterior")
 
     @staticmethod
     def _handsfree_wanted():
@@ -3948,6 +3970,8 @@ class ZeroChat:
         self.transcript.tag_configure("error", foreground=ERROR_COLOR, spacing1=4, spacing3=10)
         self.transcript.tag_configure("system", foreground=MUTED, spacing1=4, spacing3=8,
                                       font=("Segoe UI", 9))
+        self.transcript.tag_configure("recalled", foreground=BORDER, spacing1=8, spacing3=8,
+                                      justify="center", font=("Segoe UI", 8))
         for key, color in TASK_COLORS.items():
             self.transcript.tag_configure(f"task_{key}", foreground=color, spacing1=4, spacing3=6,
                                           font=("Segoe UI", 9, "bold"))
@@ -4148,6 +4172,7 @@ class ZeroChat:
         self.transcript.tag_configure("user", font=("Segoe UI Semibold", point(10)))
         self.transcript.tag_configure("strong", font=("Segoe UI Semibold", point(10)))
         self.transcript.tag_configure("system", font=("Segoe UI", point(9)))
+        self.transcript.tag_configure("recalled", font=("Segoe UI", point(8)))
         for key in TASK_COLORS:
             self.transcript.tag_configure(f"task_{key}", font=("Segoe UI", point(9), "bold"))
 
@@ -4532,8 +4557,8 @@ class ZeroChat:
             self._activity_job = None
 
     # ------------------------------------------------------------ messages ---
-    def _append(self, text: str, tag: str, links=()) -> None:
-        if tag in {"user", "assistant", "error"}:
+    def _append(self, text: str, tag: str, links=(), *, remember=True) -> None:
+        if remember and tag in {"user", "assistant", "error"}:
             self._remember(text, tag)
         if self.welcome.winfo_manager():
             self.welcome.place_forget()
@@ -6123,6 +6148,7 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
                         "push_to_talk": chat._tas_hotkeys.push_to_talk_state,
                         "on_push_to_talk": lambda waiting: chat.events.put(("push_to_talk", waiting)),
                         "music_selection": chat._listening_for_music,
+                        "continuous": lambda: chat._handsfree,
                         "on_music_choice": lambda generation, number: chat.events.put(("music_voice_choice", generation, number))},
                 daemon=True,
             ).start()

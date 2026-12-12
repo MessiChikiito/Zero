@@ -166,6 +166,65 @@ class ChatHistoryTests(unittest.TestCase):
         chat_history.clear(folder=self.folder)
         self.assertEqual(chat_history.count(folder=self.folder), 0)
 
+    def test_restored_messages_are_not_saved_again(self):
+        import tkinter as tk
+
+        import zero_chat
+
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(str(exc))
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        chat = zero_chat.ZeroChat.__new__(zero_chat.ZeroChat)
+        chat.transcript = tk.Text(root)
+        chat.welcome = mock.Mock()
+        chat.welcome.winfo_manager.return_value = ""
+        chat.transcript.tag_configure("recalled", foreground="gray")
+
+        chat._append("mensaje recuperado", "user", remember=False)
+        chat._append("— Ahora —", "recalled", remember=False)
+
+        self.assertIn("mensaje recuperado", chat.transcript.get("1.0", "end-1c"))
+        self.assertEqual(chat_history.count(folder=self.folder), 0)
+
+    def test_previous_session_returns_only_the_closed_one(self):
+        chat_history.begin_session(folder=self.folder)
+        chat_history.add("TÚ", "sesión vieja", folder=self.folder)
+        chat_history.add("ZERO", "respuesta vieja", folder=self.folder)
+        chat_history.begin_session(folder=self.folder)
+        chat_history.add("TÚ", "sesión nueva", folder=self.folder)
+        chat_history.begin_session(folder=self.folder)
+
+        messages = chat_history.previous_session(folder=self.folder)
+
+        self.assertEqual([message["text"] for message in messages], ["sesión nueva"])
+
+    def test_first_session_has_nothing_to_restore(self):
+        chat_history.begin_session(folder=self.folder)
+
+        self.assertEqual(chat_history.previous_session(folder=self.folder), [])
+
+    def test_an_empty_launch_does_not_hide_the_last_conversation(self):
+        chat_history.begin_session(folder=self.folder)
+        chat_history.add("TÚ", "hola", folder=self.folder)
+        chat_history.begin_session(folder=self.folder)  # arranque que no escribe nada
+        chat_history.begin_session(folder=self.folder)
+
+        self.assertEqual([m["text"] for m in chat_history.previous_session(folder=self.folder)], ["hola"])
+
+    def test_restore_is_limited(self):
+        chat_history.begin_session(folder=self.folder)
+        for index in range(30):
+            chat_history.add("TÚ", f"mensaje {index}", folder=self.folder)
+        chat_history.begin_session(folder=self.folder)
+
+        messages = chat_history.previous_session(limit=5, folder=self.folder)
+
+        self.assertEqual([message["text"] for message in messages],
+                         [f"mensaje {index}" for index in range(25, 30)])
+
 
 class UsageStatsTests(unittest.TestCase):
     def setUp(self):
