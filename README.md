@@ -242,23 +242,29 @@ Al cambiar un color o de perfil, ambas previsualizaciones se actualizan en vivo.
 - **Perfiles por app** (pestaña *Ventanas*): guarda, para la aplicación que tengas
   en primer plano, un volumen del sistema y si Zero debe silenciar sus avisos.
   Se aplica al cambiar de ventana.
-- **Conversaciones**: guarda el chat en SQLite para buscarlo después («Ver
-  historial…» con buscador y texto completo) y permite borrarlo. Al reiniciar
-  Zero, el chat reaparece con los últimos mensajes de la sesión anterior entre
-  los separadores *Conversación anterior* y *Ahora*.
-- **Actividad**: resumen de los últimos 30 días con órdenes, porcentaje de
-  acierto, latencia media y las órdenes que más fallan (también se puede borrar).
-- **Actualizaciones**: compara la copia local con el repositorio, lista los
-  cambios nuevos y ofrece «Actualizar ahora» (solo si no hay cambios sin
-  confirmar) y reiniciar Zero después.
-- **Copia de seguridad**: «Exportar ajustes…» guarda en un único `.zip` los
-  perfiles de color, los ajustes de voz, las frases, la calibración acústica
-  (muestras y perfiles), la vinculación de Discord y las secuencias TAS.
-  «Importar ajustes…» los restaura en este u otro equipo: antes de sobrescribir
-  guarda los actuales en `backups/`, solo copia archivos que la copia traiga y
-  luego ofrece reiniciar Zero para aplicarlos. La pestaña **Calibración de voz**
-  tiene además «Importar calibración de voz…», que restaura únicamente las
-  muestras y los perfiles acústicos.
+- **Datos** reúne lo que Zero guarda en este equipo: la copia de seguridad, las
+  conversaciones y la actividad.
+  - **Copia de seguridad**: «Exportar ajustes…» guarda en un único `.zip` los
+    perfiles de color, los ajustes de voz, las frases, la calibración acústica
+    (muestras y perfiles), la vinculación de Discord, las secuencias TAS y los
+    perfiles por app. «Importar ajustes…» los restaura en este u otro equipo:
+    antes de sobrescribir guarda los actuales en `backups/`, solo copia archivos
+    que la copia traiga y luego ofrece reiniciar Zero para aplicarlos. La pestaña
+    **Calibración de voz** tiene además «Importar calibración de voz…», que
+    restaura únicamente las muestras y los perfiles acústicos.
+  - **Conversaciones**: guarda el chat en SQLite para buscarlo después («Ver
+    historial…» con buscador y texto completo) y permite borrarlo. Al reiniciar
+    Zero, el chat reaparece con los últimos mensajes de la sesión anterior entre
+    los separadores *Conversación anterior* y *Ahora*.
+  - **Actividad**: resumen de los últimos 30 días con órdenes, porcentaje de
+    acierto, latencia media y las órdenes que más fallan (también se puede borrar).
+- **Actualizaciones** (pestaña *General*): compara la copia local con el
+  repositorio, lista los cambios nuevos y ofrece «Actualizar ahora» (solo si no
+  hay cambios sin confirmar) y reiniciar Zero después.
+
+La barra tiene siete pestañas (Comandos de voz, Panel de voz, Colores, General,
+Datos, Calibración de voz y Ventanas) y caben completas incluso con la ventana en
+su ancho mínimo.
 
 El estado inferior muestra modelo, tokens y latencia de cada respuesta.
 

@@ -1130,6 +1130,7 @@ class SettingsWindow:
         self._tab_order = []
         self._tab_built = set()
         self._autostart_checked = False
+        self._activity_checked = False
         self.status = tk.StringVar()
 
         outer = ttk.Frame(self.window, padding=18)
@@ -1141,6 +1142,7 @@ class SettingsWindow:
         self._add_tab("appearance", "Panel de voz")
         self._add_tab("colors", "Colores")
         self._add_tab("general", "General")
+        self._add_tab("data", "Datos")
         self._add_tab("calibration", "Calibración de voz")
         self._add_tab("windows", "Ventanas")
         self.tabs.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -1228,6 +1230,8 @@ class SettingsWindow:
                 self._build_voice_tab(page.content)
             elif key == "general":
                 self._build_general_tab(page.content)
+            elif key == "data":
+                self._build_data_tab(page.content)
             elif key == "calibration":
                 self._build_calibration_tab(page.content)
             elif key == "windows":
@@ -1266,6 +1270,8 @@ class SettingsWindow:
             if key == "general" and not self._autostart_checked:
                 self._autostart_checked = True
                 self._load_autostart()
+            elif key == "data" and not self._activity_checked:
+                self._activity_checked = True
                 self._load_activity()
 
     def _wheel_page(self, event):
@@ -1353,45 +1359,6 @@ class SettingsWindow:
         self.discord_link.pack(anchor="w", pady=(7, 0))
 
         ttk.Separator(panel).pack(fill="x", pady=(12, 12))
-        ttk.Label(panel, text="Copia de seguridad", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(
-            panel, text="Exporta perfiles de color, frases, calibración de voz y secuencias TAS en un "
-            "único archivo para restaurarlos aquí o en otro equipo.",
-            wraplength=475, justify="left",
-        ).pack(anchor="w", pady=(4, 6))
-        backup_row = ttk.Frame(panel)
-        backup_row.pack(anchor="w")
-        ttk.Button(backup_row, text="Exportar ajustes…",
-                   command=self._export_settings).pack(side="left")
-        ttk.Button(backup_row, text="Importar ajustes…",
-                   command=self._import_settings).pack(side="left", padx=(6, 0))
-
-        ttk.Separator(panel).pack(fill="x", pady=(12, 12))
-        ttk.Label(panel, text="Conversaciones", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.chat_history = tk.BooleanVar(value=chat_history_enabled())
-        ttk.Checkbutton(
-            panel, text="Guardar el chat para poder buscarlo después",
-            variable=self.chat_history, command=self._toggle_chat_history,
-        ).pack(anchor="w", pady=(6, 0))
-        history_row = ttk.Frame(panel)
-        history_row.pack(anchor="w", pady=(6, 0))
-        ttk.Button(history_row, text="Ver historial…", command=self._open_chat_history).pack(side="left")
-        ttk.Button(history_row, text="Borrar historial",
-                   command=self._clear_chat_history).pack(side="left", padx=(6, 0))
-
-        ttk.Separator(panel).pack(fill="x", pady=(12, 12))
-        ttk.Label(panel, text="Actividad", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.activity_summary = tk.StringVar(value="Se calcula al abrir la pestaña.")
-        ttk.Label(panel, textvariable=self.activity_summary, wraplength=475, justify="left").pack(
-            anchor="w", pady=(4, 0),
-        )
-        activity_row = ttk.Frame(panel)
-        activity_row.pack(anchor="w", pady=(6, 0))
-        ttk.Button(activity_row, text="Actualizar resumen", command=self._load_activity).pack(side="left")
-        ttk.Button(activity_row, text="Borrar métricas",
-                   command=self._clear_activity).pack(side="left", padx=(6, 0))
-
-        ttk.Separator(panel).pack(fill="x", pady=(12, 12))
         ttk.Label(panel, text="Actualizaciones", font=("Segoe UI", 10, "bold")).pack(anchor="w")
         self.update_summary = tk.StringVar(value="Se comprueba al pulsar el botón.")
         ttk.Label(panel, textvariable=self.update_summary, wraplength=475, justify="left").pack(
@@ -1404,6 +1371,58 @@ class SettingsWindow:
         self.update_apply_button = ttk.Button(updates_row, text="Actualizar ahora", state="disabled",
                                               command=self._apply_update)
         self.update_apply_button.pack(side="left", padx=(6, 0))
+
+    def _build_data_tab(self, panel):
+        from tkinter import ttk
+
+        from core.app_settings import chat_history_enabled
+
+        ttk.Label(panel, text="Copia de seguridad", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(
+            panel, text="Exporta perfiles de color, frases, calibración de voz, secuencias TAS y "
+            "perfiles por app en un único archivo para restaurarlos aquí o en otro equipo.",
+            wraplength=475, justify="left",
+        ).pack(anchor="w", pady=(4, 6))
+        backup_row = ttk.Frame(panel)
+        backup_row.pack(anchor="w")
+        ttk.Button(backup_row, text="Exportar ajustes…",
+                   command=self._export_settings).pack(side="left")
+        ttk.Button(backup_row, text="Importar ajustes…",
+                   command=self._import_settings).pack(side="left", padx=(6, 0))
+
+        ttk.Separator(panel).pack(fill="x", pady=(14, 12))
+        ttk.Label(panel, text="Conversaciones", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(
+            panel, text="Guarda el chat en este equipo para buscarlo después. Al reiniciar Zero, "
+            "el chat reaparece con la conversación anterior.",
+            wraplength=475, justify="left",
+        ).pack(anchor="w", pady=(4, 6))
+        self.chat_history = tk.BooleanVar(value=chat_history_enabled())
+        ttk.Checkbutton(
+            panel, text="Guardar el chat para poder buscarlo después",
+            variable=self.chat_history, command=self._toggle_chat_history,
+        ).pack(anchor="w", pady=(2, 0))
+        history_row = ttk.Frame(panel)
+        history_row.pack(anchor="w", pady=(6, 0))
+        ttk.Button(history_row, text="Ver historial…", command=self._open_chat_history).pack(side="left")
+        ttk.Button(history_row, text="Borrar historial",
+                   command=self._clear_chat_history).pack(side="left", padx=(6, 0))
+
+        ttk.Separator(panel).pack(fill="x", pady=(14, 12))
+        ttk.Label(panel, text="Actividad", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(
+            panel, text="Resumen de los últimos 30 días: órdenes, aciertos, latencia y las que más fallan.",
+            wraplength=475, justify="left",
+        ).pack(anchor="w", pady=(4, 6))
+        self.activity_summary = tk.StringVar(value="Se calcula al abrir esta pestaña.")
+        ttk.Label(panel, textvariable=self.activity_summary, wraplength=475, justify="left").pack(
+            anchor="w", pady=(4, 0),
+        )
+        activity_row = ttk.Frame(panel)
+        activity_row.pack(anchor="w", pady=(6, 0))
+        ttk.Button(activity_row, text="Actualizar resumen", command=self._load_activity).pack(side="left")
+        ttk.Button(activity_row, text="Borrar métricas",
+                   command=self._clear_activity).pack(side="left", padx=(6, 0))
 
     def _watch_autostart(self, result):
         def poll():

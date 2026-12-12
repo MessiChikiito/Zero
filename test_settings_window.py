@@ -290,7 +290,8 @@ class SettingsWindowTests(unittest.TestCase):
     def test_indicator_and_interface_colors_live_in_separate_tabs(self):
         window = zero_chat.SettingsWindow(self.root)
         self.addCleanup(window.window.destroy)
-        self.assertEqual(len(window.tabs.tabs()), 6)
+        self.assertEqual(len(window.tabs.tabs()), 7)
+        self.assertEqual(window.tabs.tab(4, "text"), "Datos")
         self.assertIsNotNone(window.save_color_button)
 
         def labels(index):
@@ -390,10 +391,57 @@ class SettingsWindowTests(unittest.TestCase):
 
         self.assertFalse(window.handsfree.get())
 
+    def test_data_tab_groups_backup_history_and_activity(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+
+        def labels_of(key):
+            window._ensure_tab(key)
+            self.root.update()
+            panel = window._tab_pages[key].content
+            found = []
+
+            def walk(widget):
+                for child in widget.winfo_children():
+                    text = ""
+                    try:
+                        text = child.cget("text")
+                    except tk.TclError:
+                        pass
+                    if text:
+                        found.append(text)
+                    walk(child)
+
+            walk(panel)
+            return found
+
+        data = labels_of("data")
+        general = labels_of("general")
+
+        for expected in ("Copia de seguridad", "Conversaciones", "Actividad",
+                         "Exportar ajustes…", "Importar ajustes…", "Ver historial…"):
+            self.assertIn(expected, data)
+        self.assertIn("Actualizaciones", general)
+        for moved in ("Copia de seguridad", "Conversaciones", "Actividad"):
+            self.assertNotIn(moved, general)
+
+    def test_all_tabs_fit_at_the_minimum_width(self):
+        from tkinter import font as tkfont
+
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        labels = [window.tabs.tab(index, "text") for index in range(len(window.tabs.tabs()))]
+        text = sum(tkfont.nametofont("TkDefaultFont").measure(label) for label in labels)
+
+        self.assertEqual(labels, ["Comandos de voz", "Panel de voz", "Colores", "General",
+                                  "Datos", "Calibración de voz", "Ventanas"])
+        # 690 px de ventana menos márgenes; cada pestaña añade 22 px de relleno.
+        self.assertLess(text + 22 * len(labels), 660)
+
     def test_chat_history_toggle_is_saved(self):
         window = zero_chat.SettingsWindow(self.root)
         self.addCleanup(window.window.destroy)
-        window._ensure_tab("general")
+        window._ensure_tab("data")
         self.assertTrue(window.chat_history.get())
 
         window.chat_history.set(False)

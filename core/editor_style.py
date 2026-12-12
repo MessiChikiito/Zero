@@ -37,7 +37,7 @@ def editor_theme(window):
                   selectbackground=[("!disabled", SELECT)], selectforeground=[("!disabled", TEXT)])
     style.configure("Zero.TNotebook", background=BG, bordercolor=BORDER,
                     lightcolor=BG, darkcolor=BG)
-    style.configure("Zero.TNotebook.Tab", background=SURFACE, foreground=MUTED, padding=(15, 7),
+    style.configure("Zero.TNotebook.Tab", background=SURFACE, foreground=MUTED, padding=(11, 7),
                     bordercolor=BORDER, lightcolor=SURFACE, darkcolor=SURFACE, font=("Segoe UI", 10))
     style.map("Zero.TNotebook.Tab", background=[("selected", BG)], foreground=[("selected", ACCENT)])
     style.configure("Zero.TCheckbutton", background=BG, foreground=TEXT,
