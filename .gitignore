@@ -1,16 +1,20 @@
-# Secretos y configuración local
+﻿# Secretos y configuraciÃ³n local
 .env
 
-# Entornos virtuales y cachés de Python
+# Entornos virtuales y cachÃ©s de Python
 venv/
 venv312/
 venv313/
 __pycache__/
 *.pyc
 
-# Logs y capturas generadas en tiempo de ejecución
+# Logs y capturas generadas en tiempo de ejecuciÃ³n
 logs/
 models/
 *.db
 *.db-shm
 *.db-wal
+
+# Estado de la instalación local
+install-state.json
+

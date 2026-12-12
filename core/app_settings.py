@@ -13,9 +13,29 @@ from core.hud_settings import HudSettings
 from core.voice_animation import DEFAULT_STYLE, STYLES
 
 PATH = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Zero" / "settings-v1.json"
+_WINDOW_KEYS = {"settings", "calibration", "hud_editor", "tas_editor", "music_picker", "logs", "chat", "history"}
+_UI_SCALE_RANGE = (80, 160)
+_FONT_SCALE_RANGE = (70, 200)
 _OPACITY = 88
 _DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE, "voice_hud": asdict(HudSettings()),
-             "window_opacity": _OPACITY}
+             "window_opacity": _OPACITY, "ui_scale": 100, "chat_font_scale": 100,
+             "chat_compact": False, "windows": {}, "chat_history": True, "handsfree": False}
+
+
+def _window_rects(value):
+    if not isinstance(value, dict):
+        return {}
+    rects = {}
+    for name, rect in value.items():
+        if name not in _WINDOW_KEYS or not isinstance(rect, (list, tuple)) or len(rect) != 4:
+            continue
+        if all(type(number) is int for number in rect):
+            rects[name] = list(rect)
+    return rects
+
+
+def _bounded(value, bounds, default):
+    return value if type(value) is int and bounds[0] <= value <= bounds[1] else default
 
 
 def _window_opacity_percent(value):
@@ -42,6 +62,18 @@ def _load(path: Path, mtime: int, size: int):
         settings["voice_hud"] = asdict(HudSettings.from_mapping(data["voice_hud"]))
     if "window_opacity" in data:
         settings["window_opacity"] = _window_opacity_percent(data["window_opacity"])
+    if "ui_scale" in data:
+        settings["ui_scale"] = _bounded(data["ui_scale"], _UI_SCALE_RANGE, 100)
+    if "chat_font_scale" in data:
+        settings["chat_font_scale"] = _bounded(data["chat_font_scale"], _FONT_SCALE_RANGE, 100)
+    if type(data.get("chat_compact")) is bool:
+        settings["chat_compact"] = data["chat_compact"]
+    if type(data.get("chat_history")) is bool:
+        settings["chat_history"] = data["chat_history"]
+    if type(data.get("handsfree")) is bool:
+        settings["handsfree"] = data["handsfree"]
+    if "windows" in data:
+        settings["windows"] = _window_rects(data["windows"])
     return settings
 
 
@@ -63,6 +95,12 @@ def save_settings(data) -> None:
         current["voice_hud"] = asdict(HudSettings.from_mapping(current["voice_hud"]))
     if "window_opacity" in current:
         current["window_opacity"] = _window_opacity_percent(current["window_opacity"])
+    if "ui_scale" in current:
+        current["ui_scale"] = _bounded(current["ui_scale"], _UI_SCALE_RANGE, 100)
+    if "chat_font_scale" in current:
+        current["chat_font_scale"] = _bounded(current["chat_font_scale"], _FONT_SCALE_RANGE, 100)
+    if "windows" in current:
+        current["windows"] = _window_rects(current["windows"])
     PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=PATH.parent, mode="w", encoding="utf-8", delete=False,
@@ -96,6 +134,42 @@ def save_voice_hud(settings: HudSettings) -> None:
 
 def window_opacity():
     return read_settings().get("window_opacity", _OPACITY) / 100
+
+
+def ui_scale() -> int:
+    """Porcentaje de escala de la interfaz elegido por el usuario."""
+    return read_settings().get("ui_scale") or 100
+
+
+def chat_font_scale() -> int:
+    return read_settings().get("chat_font_scale") or 100
+
+
+def chat_compact() -> bool:
+    return bool(read_settings().get("chat_compact", False))
+
+
+def chat_history_enabled() -> bool:
+    """Guarda el chat para poder buscarlo después (activado por defecto)."""
+    return bool(read_settings().get("chat_history", True))
+
+
+def handsfree() -> bool:
+    """Escucha continua sin decir «Oye Zero» en cada orden (desactivado por defecto)."""
+    return bool(read_settings().get("handsfree", False))
+
+
+def window_geometry(key):
+    """Último tamaño y posición guardados de una ventana, si sigue siendo válido."""
+    return read_settings().get("windows", {}).get(key)
+
+
+def save_window_geometry(key, width, height, x, y) -> None:
+    if key not in _WINDOW_KEYS or min(width, height) < 80:
+        return
+    windows = dict(read_settings().get("windows", {}))
+    windows[key] = [int(width), int(height), int(x), int(y)]
+    save_settings({"windows": windows})
 
 
 def apply_panel_opacity(window):

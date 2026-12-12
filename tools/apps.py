@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -116,6 +117,8 @@ _start_menu_cache: Optional[Dict[str, str]] = None
 _start_apps_cache: Optional[Dict[str, str]] = None
 _programs_cache: Optional[Dict[str, str]] = None
 _voice_catalog_cache: Optional[Dict[str, str]] = None
+_start_apps_lock = threading.Lock()
+_start_apps_thread: Optional[threading.Thread] = None
 
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -281,11 +284,41 @@ def _query_start_apps() -> Dict[str, str]:
     return index
 
 
-def _start_apps_index() -> Dict[str, str]:
+def _fill_start_apps() -> None:
+    global _start_apps_cache, _voice_catalog_cache
+    catalog = _query_start_apps()
+    with _start_apps_lock:
+        _start_apps_cache = catalog
+        # El catálogo de voz se reconstruye ya con las apps de la Store.
+        _voice_catalog_cache = None
+
+
+def _load_start_apps_async() -> None:
+    """Pide el catálogo del menú Inicio en segundo plano, sin bloquear la interfaz."""
+    global _start_apps_thread
+    with _start_apps_lock:
+        if _start_apps_cache is not None:
+            return
+        if _start_apps_thread is not None and _start_apps_thread.is_alive():
+            return
+        thread = threading.Thread(target=_fill_start_apps, name="zero-start-apps", daemon=True)
+        _start_apps_thread = thread
+    thread.start()
+
+
+def _start_apps_index(*, blocking: bool = True) -> Dict[str, str]:
     global _start_apps_cache
-    if _start_apps_cache is None:
-        _start_apps_cache = _query_start_apps()
-    return _start_apps_cache
+    with _start_apps_lock:
+        cache = _start_apps_cache
+    if cache is not None:
+        return cache
+    if not blocking:
+        _load_start_apps_async()
+        return {}
+    with _start_apps_lock:
+        if _start_apps_cache is None:
+            _start_apps_cache = _query_start_apps()
+        return _start_apps_cache
 
 
 def _running_opera_executable() -> Optional[Path]:
@@ -452,9 +485,10 @@ def exact_voice_app(name: str, *, steam_only: bool = False) -> str | None:
         return None
     if _installed_steam_game(key):
         return key
-    if not steam_only and any(key in entries() for entries in (
-        _start_menu_index, _start_apps_index, _app_paths_index,
-    )):
+    if not steam_only and (
+        key in _start_menu_index() or key in _app_paths_index()
+        or key in _start_apps_index(blocking=False)
+    ):
         return key
     return None
 
@@ -462,18 +496,21 @@ def exact_voice_app(name: str, *, steam_only: bool = False) -> str | None:
 def _voice_catalog(steam_only: bool = False) -> Dict[str, str]:
     """Nombre normalizado -> nombre normalizado, solo de apps realmente instaladas."""
     global _voice_catalog_cache
-    if _voice_catalog_cache is None:
-        names = set(_start_menu_index()) | set(_start_apps_index()) | set(_app_paths_index())
-        _voice_catalog_cache = {
-            name: name for name in names if len(name.replace(" ", "")) >= 4
+    if steam_only:
+        return {
+            _normalize(title): _normalize(title)
+            for title, _ in _steam_game_entries()
+            if len(_normalize(title).replace(" ", "")) >= 4
         }
-    if not steam_only:
-        return _voice_catalog_cache
-    return {
-        _normalize(title): _normalize(title)
-        for title, _ in _steam_game_entries()
-        if len(_normalize(title).replace(" ", "")) >= 4
-    }
+    loading = _start_apps_cache is None
+    if _voice_catalog_cache is None or loading:
+        names = set(_start_menu_index()) | set(_start_apps_index(blocking=False)) | set(_app_paths_index())
+        catalog = {name: name for name in names if len(name.replace(" ", "")) >= 4}
+        if loading:
+            # Todavía se están leyendo las apps de la Store: no se guarda.
+            return catalog
+        _voice_catalog_cache = catalog
+    return _voice_catalog_cache
 
 
 def _edit_distance(left: str, right: str, limit: int = 1) -> int:
@@ -575,6 +612,7 @@ def close_voice_app(name: str, *, steam_only: bool = False) -> str | None:
 
 def warm_voice_indexes() -> None:
     """Prepara los índices de apps en segundo plano (evita la primera espera)."""
+    _load_start_apps_async()
     try:
         _voice_catalog()
         _programs_index()

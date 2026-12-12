@@ -32,12 +32,17 @@ _TOKEN_URL = "https://discord.com/api/v10/oauth2/token"
 _HEADER = struct.Struct("<II")
 _MAX_FRAME = 8 * 1024 * 1024
 _TOKEN_LOCK = Lock()
+_REJECTED = ""
 
 
 class DiscordRPCError(RuntimeError):
     def __init__(self, message: str, code: int | None = None):
         super().__init__(message)
         self.code = code
+
+
+class DiscordAuthError(DiscordRPCError):
+    """Discord rechazó la autorización; solo se arregla volviendo a vincular."""
 
 
 def _is_id(value):
@@ -227,9 +232,19 @@ def _request_token(client_id, **grant):
         ):
             raise ValueError
     except httpx.HTTPStatusError as exc:
-        hint = ("Revisa el acceso RPC de la aplicación y que esté configurada como cliente público."
-                if 400 <= exc.response.status_code < 500 else "Inténtalo de nuevo cuando Discord esté disponible.")
-        raise DiscordRPCError(f"Discord rechazó la autorización OAuth2. {hint}") from None
+        try:
+            error = str(exc.response.json().get("error", ""))
+        except (ValueError, TypeError, AttributeError):
+            error = ""
+        if error == "invalid_client":
+            hint = ("Discord ya no reconoce esta aplicación como cliente público. "
+                    "Activa Public Client en el portal o vuelve a vincular con un Application ID válido.")
+        elif 400 <= exc.response.status_code < 500:
+            hint = "La autorización caducó o fue revocada. Vuelve a vincular Discord en Configuración."
+        else:
+            hint = "Inténtalo de nuevo cuando Discord esté disponible."
+        message = f"Discord rechazó la autorización OAuth2. {hint}"
+        raise (DiscordAuthError if 400 <= exc.response.status_code < 500 else DiscordRPCError)(message) from None
     except (httpx.RequestError, OSError, ValueError, KeyError, AttributeError, TypeError):
         raise DiscordRPCError("No pude obtener una autorización RPC válida de Discord.") from None
     return {
@@ -328,6 +343,15 @@ async def _validate_setup(config):
             _resolve_channel(channels, name)
 
 
+def linked_client_id():
+    """Application ID del vínculo guardado, para no volver a escribirlo al revincular."""
+    try:
+        config = _load_config()
+    except DiscordRPCError:
+        return ""
+    return config["client_id"] if config else ""
+
+
 def link_discord(client_id):
     """Autoriza y valida ambos destinos sin entrar a una llamada."""
     if not _is_id(client_id):
@@ -341,8 +365,10 @@ def link_discord(client_id):
     )
     config = {"client_id": client_id, **tokens}
     asyncio.run(_validate_setup(config))
+    global _REJECTED
     with _TOKEN_LOCK:
         _save_config(config)
+        _REJECTED = ""
 
 
 async def _join(config, name, check_running):
@@ -380,15 +406,22 @@ async def _join(config, name, check_running):
 
 
 def _active_config(check_running):
+    global _REJECTED
     with _TOKEN_LOCK:
         config = _load_config()
         if config is None:
             return None
+        if _REJECTED:
+            raise DiscordRPCError(_REJECTED)
         check_running()
         if config["expires_at"] <= time.time() + 60:
-            config.update(_request_token(
-                config["client_id"], grant_type="refresh_token", refresh_token=config["refresh_token"],
-            ))
+            try:
+                config.update(_request_token(
+                    config["client_id"], grant_type="refresh_token", refresh_token=config["refresh_token"],
+                ))
+            except DiscordAuthError as exc:
+                _REJECTED = str(exc)
+                raise
             _save_config(config)
     return config
 

@@ -77,17 +77,9 @@ class ModelRouter:
         log_line += "\n"
 
         try:
-            if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > 5 * 1024 * 1024:
-                backup_file = self.log_file + ".bak"
-                try:
-                    if os.path.exists(backup_file):
-                        os.remove(backup_file)
-                except Exception:
-                    pass
-                os.rename(self.log_file, backup_file)
+            from core.log_files import append as append_log
 
-            with open(self.log_file, "a", encoding="utf-8") as f:
-                f.write(log_line)
+            append_log(self.log_file, log_line)
         except Exception as e:
             print(f"Error escribiendo en logs: {e}")
 

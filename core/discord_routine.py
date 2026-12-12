@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path, PureWindowsPath
 
-from core.discord_rpc import join_linked_discord, leave_linked_discord
+from core.discord_rpc import DiscordRPCError, join_linked_discord, leave_linked_discord
 from core.voice_intent import DISCORD_CHANNELS, DISCORD_QUESTION
 from tools import autonomy
 from tools.windows_control import focus_window_handle, foreground_window_state, window_at_point
@@ -62,6 +62,7 @@ _SHARE_LABELS = {"compartir pantalla", "compartir tu pantalla", "comparte tu pan
                  "share screen", "share your screen", "start screen share"}
 _SCREEN_TABS = {"pantalla completa", "pantallas", "entire screen", "screens", "displays"}
 _STOP_STREAM = {"dejar de transmitir", "dejar de compartir pantalla", "stop streaming", "stop sharing"}
+_LEAVE_LABELS = {"desconectar", "disconnect"}
 _SCREEN_SHARE_LOCK = threading.Lock()
 _SHARE_FOCUS_CHANGED = (
     "Discord tomó el foco al abrir el selector. Zero canceló antes de transmitir. "
@@ -304,13 +305,111 @@ def _stop_discord_camera(current_window, took_focus):
     return "Discord no confirmó que apagó su cámara.", "camera_unreleased"
 
 
+def _leave_discord_in_window(current_window):
+    """Pulsa «Desconectar» en el panel de voz y confirma que desaparece."""
+    from comtypes import COMError
+    from pywinauto.uia_defines import NoPatternInterfaceError
+
+    from core.voice_intent import normalize
+
+    def disconnect_button():
+        try:
+            matches = [
+                button for button in current_window().descendants(control_type="Button")
+                if normalize(button.window_text()).strip(" .") in _LEAVE_LABELS
+                and button.is_visible() and button.is_enabled()
+            ]
+        except (COMError, NoPatternInterfaceError):
+            return None
+        return matches[0] if matches else None
+
+    button = _wait_for_control(disconnect_button, timeout=2.0)
+    if button is None:
+        return "No estás en una llamada de Discord.", "not_connected"
+    if autonomy.stopped():
+        return "Zero canceló la salida de la llamada.", "stopped"
+    try:
+        button.iface_invoke.Invoke()
+    except (COMError, NoPatternInterfaceError, AttributeError):
+        return "No pude pulsar Desconectar en Discord.", "accessibility"
+
+    def disconnected():
+        try:
+            return True if disconnect_button() is None else None
+        except (COMError, NoPatternInterfaceError):
+            return None
+
+    if _wait_for_control(disconnected, timeout=4.0):
+        return "Discord confirmó que saliste de la llamada.", "verified"
+    return "No pude confirmar que salieras de la llamada.", "unverified"
+
+
+def _leave_discord_call_in_window():
+    import pythoncom
+    import pywintypes
+    import win32con
+    import win32gui
+    from comtypes import COMError
+    from pywinauto import Desktop
+    from pywinauto.uia_defines import NoPatternInterfaceError
+
+    pythoncom.CoInitialize()
+    handle = None
+    restored = False
+    try:
+        if autonomy.stopped():
+            return "Salir de la llamada se detuvo.", "stopped"
+        window = _discord_window()
+        if window is None:
+            return "Discord de escritorio no está abierto.", "no_window"
+        handle = window.handle
+        if win32gui.IsIconic(handle):
+            win32gui.ShowWindow(handle, win32con.SW_SHOWNOACTIVATE)
+            restored = not win32gui.IsIconic(handle)
+            if not restored:
+                return "Discord sigue minimizado y no expone el panel de voz.", "minimized"
+        desktop = Desktop(backend="uia")
+
+        def current_window():
+            return desktop.window(handle=handle).wrapper_object()
+
+        return _leave_discord_in_window(current_window)
+    except (OSError, RuntimeError, pywintypes.error, pythoncom.com_error, COMError, NoPatternInterfaceError) as exc:
+        return f"No pude usar el panel de voz de Discord ({type(exc).__name__}).", "accessibility"
+    finally:
+        try:
+            if restored and handle is not None and win32gui.IsWindow(handle) and (
+                    win32gui.GetForegroundWindow() != handle):
+                win32gui.ShowWindow(handle, win32con.SW_SHOWMINNOACTIVE)
+        except pywintypes.error:
+            pass
+        finally:
+            pythoncom.CoUninitialize()
+
+
+def leave_discord_call():
+    """Sale de la llamada por RPC y, si el vínculo no responde, por el panel de voz."""
+    try:
+        result = leave_linked_discord(_check_running)
+    except (DiscordRPCError, OSError):
+        result = None
+    if result is not None and result[1] in {"verified", "not_connected"}:
+        return result
+
+    fallback = _leave_discord_call_in_window()
+    autonomy.audit("DISCORD_LEAVE_FALLBACK", fallback[1])
+    if result is None or result[1] == "not_linked" or fallback[1] == "verified":
+        return fallback
+    return result
+
+
 def share_discord_screen(*, preview=False, stop=False, call_action=None):
     """Selecciona Pantalla 1 por accesibilidad y comprueba el estado de Go Live."""
     if not _SCREEN_SHARE_LOCK.acquire(blocking=False):
-        return "Zero ya está atendiendo Compartir pantalla.", "busy"
+        return "Zero ya está atendiendo otra orden de Discord.", "busy"
     try:
         if call_action == "leave":
-            return leave_linked_discord(_check_running)
+            return leave_discord_call()
         return _share_discord_screen(preview=preview, stop=stop, call_action=call_action)
     finally:
         _SCREEN_SHARE_LOCK.release()

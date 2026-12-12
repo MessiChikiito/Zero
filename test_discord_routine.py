@@ -278,6 +278,79 @@ class DiscordRoutineTests(unittest.TestCase):
         ], "juegos"))
 
 
+class DiscordLeaveTests(unittest.TestCase):
+    @staticmethod
+    def _window(buttons):
+        window = mock.Mock()
+        window.descendants.return_value = buttons
+        return window
+
+    @staticmethod
+    def _button(label):
+        button = mock.Mock()
+        button.window_text.return_value = label
+        button.is_visible.return_value = True
+        button.is_enabled.return_value = True
+        return button
+
+    def test_leave_clicks_disconnect_and_confirms_the_panel_is_gone(self):
+        from core import discord_routine as routine
+
+        button = self._button("Desconectar")
+        window = self._window([button])
+        window.descendants.side_effect = (
+            lambda *, control_type: [] if button.iface_invoke.Invoke.called else [button]
+        )
+        with mock.patch.object(routine.autonomy, "stopped", return_value=False):
+            message, status = routine._leave_discord_in_window(lambda: window)
+        self.assertEqual(status, "verified")
+        button.iface_invoke.Invoke.assert_called_once()
+
+    def test_leave_reports_a_missing_disconnect_button_as_not_connected(self):
+        from core import discord_routine as routine
+
+        window = self._window([self._button("Dejar de transmitir")])
+        with (
+            mock.patch.object(routine.autonomy, "stopped", return_value=False),
+            mock.patch.object(routine.time, "monotonic", side_effect=[0, 0, 10]),
+            mock.patch.object(routine.time, "sleep"),
+        ):
+            message, status = routine._leave_discord_in_window(lambda: window)
+        self.assertEqual(status, "not_connected")
+        self.assertIn("llamada", message)
+
+    def test_leave_falls_back_to_the_voice_panel_when_the_link_is_rejected(self):
+        from core import discord_routine as routine
+        from core.discord_rpc import DiscordRPCError
+
+        with (
+            mock.patch.object(routine, "leave_linked_discord", side_effect=DiscordRPCError("Autorización rechazada.")),
+            mock.patch.object(routine, "_leave_discord_call_in_window", return_value=("Salí", "verified")),
+            mock.patch.object(routine.autonomy, "audit"),
+        ):
+            self.assertEqual(routine.leave_discord_call(), ("Salí", "verified"))
+
+    def test_leave_without_a_link_uses_the_voice_panel(self):
+        from core import discord_routine as routine
+
+        with (
+            mock.patch.object(routine, "leave_linked_discord", return_value=("Vincula Discord.", "not_linked")),
+            mock.patch.object(routine, "_leave_discord_call_in_window", return_value=("Salí", "verified")),
+            mock.patch.object(routine.autonomy, "audit"),
+        ):
+            self.assertEqual(routine.leave_discord_call(), ("Salí", "verified"))
+
+    def test_leave_prefers_a_verified_rpc_result(self):
+        from core import discord_routine as routine
+
+        with (
+            mock.patch.object(routine, "leave_linked_discord", return_value=("RPC", "verified")),
+            mock.patch.object(routine, "_leave_discord_call_in_window") as fallback,
+        ):
+            self.assertEqual(routine.leave_discord_call(), ("RPC", "verified"))
+        fallback.assert_not_called()
+
+
 class DiscordMusicTests(unittest.TestCase):
     def test_posted_messages_ignore_items_without_automation_id(self):
         from core.discord_music import _posted_ids

@@ -6,6 +6,15 @@ El popup muestra **«Pídeme algo»** tras cinco segundos sin una orden. Si pasa
 otros cinco segundos sin una orden válida, se cierra. También puedes decir
 **«cerrar»** o pulsar la **X**. Una orden válida reinicia la espera.
 
+## Manos libres
+
+En **Configuración → Calibración de voz** hay una casilla para escuchar sin
+repetir **«Oye Zero»** en cada orden. Al activarla, Zero empieza a escuchar de
+inmediato y mantiene la sesión abierta tras cada orden: puedes encadenar varias
+sin volver a llamarlo. El cuadro indica *Manos libres* y se cierra cuando no hay
+voz; di **«cancela»** o pulsa la **X** para salir del modo. Se guarda entre
+reinicios.
+
 ## Pulsar para hablar
 
 En **Configuración → Calibración de voz → Pulsar para hablar**, elige
@@ -53,7 +62,7 @@ dictar el título. Para las preguntas abiertas, usa «Oye Zero» o el chat.
 | «Log», «Abre el log» o «Abre los registros» | Abre el visor de registros de Zero con filtro y actualización automática. |
 | «Cerrar», «Cierra» o «Cierra el popup» | Cierra el popup de voz. |
 
-Para entrar o salir de llamadas de Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README.
+Para entrar en llamadas de Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README. «Sal de la llamada» funciona también sin vínculo: Zero pulsa **Desconectar** en el panel de voz de Discord y comprueba que desaparece.
 
 Si Zero muestra «Discord necesita el foco», cambia a Discord con Alt+Tab en un máximo de 12 segundos. Zero continúa con el canal que ya elegiste.
 

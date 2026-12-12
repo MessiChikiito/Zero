@@ -122,6 +122,73 @@ class DiscordRPCTests(unittest.IsolatedAsyncioTestCase):
         rpc.command.assert_not_called()
 
 
+class DiscordTokenErrorTests(unittest.TestCase):
+    @staticmethod
+    def _rejection(status, error):
+        import httpx
+
+        return httpx.Response(status, json={"error": error},
+                              request=httpx.Request("POST", discord_rpc._TOKEN_URL))
+
+    def test_invalid_client_points_to_the_public_client_setting(self):
+        with patch.object(discord_rpc.httpx, "post", return_value=self._rejection(401, "invalid_client")):
+            with self.assertRaisesRegex(discord_rpc.DiscordRPCError, "cliente público"):
+                discord_rpc._request_token(APP, grant_type="refresh_token", refresh_token="test-refresh")
+
+    def test_revoked_grant_asks_to_link_discord_again(self):
+        with patch.object(discord_rpc.httpx, "post", return_value=self._rejection(400, "invalid_grant")):
+            with self.assertRaisesRegex(discord_rpc.DiscordRPCError, "Vuelve a vincular"):
+                discord_rpc._request_token(APP, grant_type="refresh_token", refresh_token="test-refresh")
+
+
+class DiscordRejectedLinkTests(unittest.TestCase):
+    def setUp(self):
+        discord_rpc._REJECTED = ""
+        self.addCleanup(setattr, discord_rpc, "_REJECTED", "")
+
+    def test_auth_rejection_is_not_retried_until_relinking(self):
+        expired = {"client_id": APP, "user_id": USER, **TOKEN}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(discord_rpc, "_CONFIG", Path(directory) / "auth.dat"),
+            patch.object(discord_rpc, "_load_config", return_value=expired),
+            patch.object(discord_rpc, "_save_config") as save,
+            patch.object(discord_rpc, "_request_token",
+                         side_effect=discord_rpc.DiscordAuthError("Vuelve a vincular Discord.")) as refresh,
+        ):
+            for _ in range(3):
+                with self.assertRaisesRegex(discord_rpc.DiscordRPCError, "Vuelve a vincular"):
+                    discord_rpc._active_config(Mock())
+        refresh.assert_called_once_with(APP, grant_type="refresh_token", refresh_token="test-refresh")
+        save.assert_not_called()
+
+    def test_transient_refresh_error_is_retried(self):
+        expired = {"client_id": APP, "user_id": USER, **TOKEN}
+        with (
+            patch.object(discord_rpc, "_load_config", return_value=expired),
+            patch.object(discord_rpc, "_request_token", side_effect=discord_rpc.DiscordRPCError("Sin red.")) as refresh,
+        ):
+            for _ in range(2):
+                with self.assertRaisesRegex(discord_rpc.DiscordRPCError, "Sin red"):
+                    discord_rpc._active_config(Mock())
+        self.assertEqual(refresh.call_count, 2)
+
+    def test_linking_clears_the_recorded_rejection(self):
+        async def setup(config):
+            config["user_id"] = USER
+
+        discord_rpc._REJECTED = "Vuelve a vincular Discord."
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(discord_rpc, "_CONFIG", Path(directory) / "auth.dat"),
+            patch.object(discord_rpc, "_consent_code", return_value="test-code"),
+            patch.object(discord_rpc, "_request_token", return_value=TOKEN),
+            patch.object(discord_rpc, "_validate_setup", setup),
+        ):
+            discord_rpc.link_discord(APP)
+        self.assertEqual(discord_rpc._REJECTED, "")
+
+
 class DiscordLinkTests(unittest.TestCase):
     def test_link_uses_pkce_and_stores_credentials_with_dpapi(self):
         async def setup(config):
@@ -143,6 +210,21 @@ class DiscordLinkTests(unittest.TestCase):
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         consent.assert_called_once_with(APP, challenge)
         self.assertEqual(exchange.call_args.kwargs["code"], "test-code")
+
+    def test_relinking_reuses_the_stored_application_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "auth.dat"
+            with patch.object(discord_rpc, "_CONFIG", path):
+                self.assertEqual(discord_rpc.linked_client_id(), "")
+                discord_rpc._save_config({"client_id": APP, "user_id": USER, **TOKEN})
+                self.assertEqual(discord_rpc.linked_client_id(), APP)
+
+    def test_unreadable_link_does_not_block_relinking(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "auth.dat"
+            path.write_bytes(b"not encrypted")
+            with patch.object(discord_rpc, "_CONFIG", path):
+                self.assertEqual(discord_rpc.linked_client_id(), "")
 
     def test_linked_route_skips_the_desktop_even_when_rpc_fails(self):
         with (

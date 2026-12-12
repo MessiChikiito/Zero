@@ -21,5 +21,18 @@ if /i "%~1"=="--catalog" (
   exit /b 0
 )
 
+rem Diagnóstico: comprueba entorno, dependencias, API, micrófono y tarea de inicio.
+if /i "%~1"=="doctor" call :zero_doctor
+if /i "%~1"=="doctor" exit /b 0
+
 start "" /b "%ZERO_PY%" "zero_chat.py" %*
+exit /b 0
+
+:zero_doctor
+rem La sustitución evita el problema de expansión dentro de bloques ( ).
+set "ZERO_CONSOLE_PY=%ZERO_PY:pythonw.exe=python.exe%"
+if not exist "%ZERO_CONSOLE_PY%" set "ZERO_CONSOLE_PY=%ZERO_PY%"
+"%ZERO_CONSOLE_PY%" -m tools.doctor
+echo.
+pause
 exit /b 0

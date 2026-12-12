@@ -58,10 +58,17 @@ class SettingsWindowTests(unittest.TestCase):
         window.tabs.select(window.tabs.tabs()[-1])
         self.root.update()
         panel = window.window.nametowidget(window.tabs.select())
-        row = next(widget for widget in panel.winfo_children() if widget.winfo_class() == "TFrame")
-        scale = next(widget for widget in row.winfo_children() if widget.winfo_class() == "TScale")
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+
+        widgets = list(walk(panel))
+        scale = next(widget for widget in widgets if widget.winfo_class() == "TScale")
         scale.set(72)
-        next(widget for widget in panel.winfo_children() if widget.winfo_class() == "TButton").invoke()
+        next(widget for widget in widgets
+             if widget.winfo_class() == "TButton" and widget.cget("text") == "Guardar opacidad").invoke()
         self.root.update()
 
         self.assertEqual(app_settings.window_opacity(), 0.72)
@@ -287,6 +294,8 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIsNotNone(window.save_color_button)
 
         def labels(index):
+            window.tabs.select(index)
+            self.root.update()
             frame = window.window.nametowidget(window.tabs.tabs()[index])
             found = []
 
@@ -307,6 +316,35 @@ class SettingsWindowTests(unittest.TestCase):
         self.assertIn("Colores de la interfaz", colors)
         self.assertNotIn("Colores del indicador", colors)
 
+    def test_lazy_tabs_are_styled_when_they_are_built(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        for index in (1, 2, 5):
+            window.tabs.select(index)
+            self.root.update()
+            page = window.window.nametowidget(window.tabs.tabs()[index])
+            self.assertEqual(str(page.canvas.cget("bg")).lower(), zero_chat.BG.lower())
+            pending = list(page.winfo_children())
+            while pending:
+                widget = pending.pop()
+                pending.extend(widget.winfo_children())
+                if widget.winfo_class() == "TFrame":
+                    self.assertTrue(widget.cget("style"), f"pestaña {index}: TFrame sin estilo")
+
+    def test_log_viewer_reads_only_the_tail_of_a_big_file(self):
+        self.logs.mkdir(parents=True, exist_ok=True)
+        target = self.logs / "zero_ui.log"
+        target.write_text(
+            "".join(f"2026-11-30 10:00:00 evento {index}\n" for index in range(40000)),
+            encoding="utf-8", newline="\n",
+        )
+        viewer = zero_chat.LogViewer(self.root)
+        self.addCleanup(viewer._close)
+        content = viewer.text.get("1.0", "end-1c")
+        self.assertIn("evento 39999", content)
+        self.assertNotIn("evento 0\n", content)
+        self.assertLessEqual(len(content.splitlines()), viewer.MAX_LINES)
+
     def test_log_viewer_reads_and_filters(self):
         self.logs.mkdir(parents=True, exist_ok=True)
         (self.logs / "zero_ui.log").write_text(
@@ -322,6 +360,47 @@ class SettingsWindowTests(unittest.TestCase):
         content = viewer.text.get("1.0", "end")
         self.assertIn("overlay mostrado", content)
         self.assertNotIn("servidor listo", content)
+
+    def test_handsfree_toggle_saves_and_notifies(self):
+        applied = mock.Mock()
+        window = zero_chat.SettingsWindow(self.root, on_handsfree=applied)
+        self.addCleanup(window.window.destroy)
+        window._ensure_tab("calibration")
+
+        window.handsfree.set(True)
+        window._toggle_handsfree(window.handsfree)
+
+        self.assertTrue(app_settings.handsfree())
+        applied.assert_called_once_with(True)
+        self.assertIn("Manos libres activado", window.status.get())
+
+        window.handsfree.set(False)
+        window._toggle_handsfree(window.handsfree)
+
+        self.assertFalse(app_settings.handsfree())
+        self.assertEqual(applied.call_args.args, (False,))
+
+    def test_handsfree_checkbox_follows_a_change_made_by_voice(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window._ensure_tab("calibration")
+        window.handsfree.set(True)
+
+        window.sync_handsfree(False)
+
+        self.assertFalse(window.handsfree.get())
+
+    def test_chat_history_toggle_is_saved(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window._ensure_tab("general")
+        self.assertTrue(window.chat_history.get())
+
+        window.chat_history.set(False)
+        window._toggle_chat_history()
+
+        self.assertFalse(app_settings.chat_history_enabled())
+        self.assertIn("ya no guarda", window.status.get())
 
 
 class RestartTests(unittest.TestCase):

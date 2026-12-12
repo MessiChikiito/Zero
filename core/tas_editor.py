@@ -10,6 +10,8 @@ from tkinter import messagebox, ttk
 from core import tas_sequences as tas
 from core.editor_style import style_editor
 from core.ui_theme import ACCENT, BG, BORDER, DISPLAY_FONT, SURFACE, TEXT
+from core.window_state import follow_dpi, remember, restore
+from core.ui_layout import work_area
 
 
 class TASEditor:
@@ -26,7 +28,9 @@ class TASEditor:
         self.window = tk.Toplevel(root)
         self.window.title("Zero · Secuencias TAS")
         self.window.attributes("-topmost", True)
-        self.window.geometry("885x590")
+        restore(self.window, "tas_editor", 885, 590, min_width=760, min_height=490)
+        remember(self.window, "tas_editor")
+        follow_dpi(self.window)
         self.window.protocol("WM_DELETE_WINDOW", self._close)
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(0, weight=1)
@@ -132,7 +136,11 @@ class TASEditor:
         self._load()
         self._refresh_library()
         self.window.update_idletasks()
-        self.window.minsize(max(760, self.window.winfo_reqwidth()), max(490, self.window.winfo_reqheight()))
+        area = work_area(self.window)
+        self.window.minsize(
+            min(max(760, self.window.winfo_reqwidth()), area[2] - area[0] - 40),
+            min(max(490, self.window.winfo_reqheight()), area[3] - area[1] - 40),
+        )
 
     def _change(self):
         self.dirty = True

@@ -124,6 +124,45 @@ python main.py
 
 El servidor web correrá en [http://127.0.0.1:8000](http://127.0.0.1:8000).
 
+### Instalación administrada (Windows)
+
+Si no quieres crear el entorno a mano, ejecuta una vez en la carpeta del proyecto:
+
+```powershell
+.\install.ps1
+```
+
+Comprueba que haya un Python de python.org, crea `venv313`, instala
+`requirements.txt`, registra la tarea **Zero** al iniciar sesión y crea los
+accesos directos del escritorio y del menú Inicio. Es idempotente: `-Repair`
+reinstala dependencias y `-NoShortcuts` omite los accesos directos.
+
+`requirements.txt` fija la versión exacta de cada dependencia directa, así que una
+instalación nueva reproduce el entorno que ya funciona en este equipo.
+
+`.\uninstall.ps1` quita la tarea y los accesos directos, y conserva `venv313` y
+tus ajustes; añade `-RemoveVenv` o `-RemoveSettings` para borrarlos también.
+
+El mismo inicio automático se controla desde **Configuración → General → Inicio
+con Windows**, que además avisa si la tarea apunta a otro Python o carpeta y
+permite repararla desmarcando y volviendo a marcar.
+
+### Diagnóstico y fallos
+
+```bat
+zero.bat doctor
+```
+
+Revisa de una pasada el intérprete, los archivos del proyecto, las dependencias,
+la carpeta de ajustes, los registros, la API local, Ollama, el micrófono, la
+tarea de inicio y si Zero está abierto, con semáforos `[ OK ]`, `[AVISO]` y
+`[FALLA]` (también con `python zero_chat.py --doctor`).
+
+Como Zero se lanza con `pythonw.exe` no tiene consola, así que cualquier fallo
+de Python, de un hilo o de un callback de Tk se guarda con su pila en
+`logs/zero_crash.log`, junto con las últimas órdenes y acciones del usuario. Los
+fallos idénticos repetidos se resumen para no llenar el archivo.
+
 ---
 
 ## 🖥️ Overlay flotante (chat + control)
@@ -144,6 +183,27 @@ servidor no está corriendo, lo arranca solo (no necesitas abrir dos terminales)
 - Cabecera: **pill CHAT/AGENT**, cámara (captura), medio círculo (transparencia),
   ⚙ (configuración), ⋮ (menú) y ✕ (cerrar).
 - Arrastra por el encabezado para moverla y por la esquina inferior derecha para redimensionar.
+- **Ctrl+rueda** sobre el chat cambia el tamaño del texto (70–160 %) y lo recuerda.
+- La flecha del encabezado (o doble clic en la cabecera) **pliega la cabecera** a una
+  barra fina para dejar más sitio al chat; se recuerda entre reinicios.
+- Las ventanas se ajustan al **área útil** del monitor (sin quedar bajo la barra de
+  tareas) y recuerdan tamaño y posición entre reinicios; si un monitor desaparece,
+  se devuelven a la pantalla principal.
+
+### Escalado y pantallas pequeñas
+
+La interfaz se declara *per monitor DPI aware*: el texto se ve nítido al 125–150 %
+y conserva su tamaño al mover la ventana entre monitores con escalas distintas.
+Al cambiar de monitor, Zero reescala ventana, fuentes y estilos en ese momento
+(vigila el DPI cada 800 ms) sin reiniciar. El arte de los canvas (cabecera,
+banner de bienvenida, iconos) también se dibuja con la escala activa.
+En **Configuración → Ventanas → Escala de la interfaz** puedes subir la escala
+(100–150 %) sin tocar la resolución de Windows; se aplica al reiniciar.
+
+Las pestañas de Configuración se desplazan con la rueda cuando no caben y las
+pestañas **Panel de voz** y **Colores** se construyen solo al abrirlas, así que la
+ventana aparece en menos de la mitad de tiempo. Los botones dibujados y los
+controles ttk muestran un anillo de foco al navegar con Tab.
 
 ### Configuración (⚙)
 
@@ -162,7 +222,7 @@ El engranaje de la cabecera (también en el popup de voz) abre una sola ventana 
   pestañas comparten el mismo perfil, así que «Guardar perfil» y «Aplicar y
   reiniciar» están disponibles en ambas.
 - **Ventanas** aplica la misma opacidad al chat, al panel de voz, a los demás
-  paneles y a sus desplegables.
+  paneles y a sus desplegables, y ajusta la **escala de la interfaz**.
 
 Al cambiar un color o de perfil, ambas previsualizaciones se actualizan en vivo.
 
@@ -170,10 +230,33 @@ Al cambiar un color o de perfil, ambas previsualizaciones se actualizan en vivo.
   el de llamadas al modelo (`logs/zero_system.log`). La traza de voz («Voz [...]»)
   se sigue guardando aunque el registro esté apagado.
 - **Ver registros…**: visor con filtro, actualización automática y limpieza de
-  cualquier `.log` de `logs/`.
+  cualquier `.log` de `logs/`. Los registros rotan solos (5 MB por archivo y tres
+  copias `.1`–`.3`) y el visor lee solo el final del archivo, así que no se
+  ralentiza aunque el registro crezca.
 - **Frases de voz**: elige un comando (o escribe uno que Zero ya ejecute), edita
   sus frases alternativas y guarda. Se aplican al instante, sin reiniciar.
 - **Probar una frase**: muestra qué comando ejecutaría lo que escribas.
+- **Manos libres** (pestaña *Calibración de voz*): tras la primera activación Zero
+  sigue escuchando sin repetir «Oye Zero»; el cuadro se queda abierto y se cierra
+  al quedarse en silencio. Di «cancela» (o cierra el cuadro) para salir del modo.
+- **Perfiles por app** (pestaña *Ventanas*): guarda, para la aplicación que tengas
+  en primer plano, un volumen del sistema y si Zero debe silenciar sus avisos.
+  Se aplica al cambiar de ventana.
+- **Conversaciones**: guarda el chat en SQLite para buscarlo después («Ver
+  historial…» con buscador y texto completo) y permite borrarlo.
+- **Actividad**: resumen de los últimos 30 días con órdenes, porcentaje de
+  acierto, latencia media y las órdenes que más fallan (también se puede borrar).
+- **Actualizaciones**: compara la copia local con el repositorio, lista los
+  cambios nuevos y ofrece «Actualizar ahora» (solo si no hay cambios sin
+  confirmar) y reiniciar Zero después.
+- **Copia de seguridad**: «Exportar ajustes…» guarda en un único `.zip` los
+  perfiles de color, los ajustes de voz, las frases, la calibración acústica
+  (muestras y perfiles), la vinculación de Discord y las secuencias TAS.
+  «Importar ajustes…» los restaura en este u otro equipo: antes de sobrescribir
+  guarda los actuales en `backups/`, solo copia archivos que la copia traiga y
+  luego ofrece reiniciar Zero para aplicarlos. La pestaña **Calibración de voz**
+  tiene además «Importar calibración de voz…», que restaura únicamente las
+  muestras y los perfiles acústicos.
 
 El estado inferior muestra modelo, tokens y latencia de cada respuesta.
 
@@ -756,13 +839,21 @@ lista de testers. En OAuth2, activa **Public Client** y registra como redirect
 Con Discord de escritorio abierto, usa **Configuración → Vincular Discord…**
 en la pestaña **General** de Zero, pega el **Application ID** y autoriza en el navegador con la misma
 cuenta de Discord. Zero detecta los canales de voz **Juegos** y **Hablar** en
-**Los Papus**. El vínculo se guarda cifrado con la cuenta de Windows. Si el
-acceso deja de ser válido, repite la vinculación. Puedes revocarlo desde
-**Aplicaciones autorizadas** en Discord.
+**Los Papus**. El vínculo se guarda cifrado con la cuenta de Windows. Zero
+renueva el acceso cada 7 días en segundo plano con el refresh token guardado,
+así que normalmente se vincula una sola vez. Si el acceso deja de ser válido
+(Discord responde `invalid_client` o `invalid_grant`), repite la vinculación.
+Puedes revocarlo desde **Aplicaciones autorizadas** en Discord.
 
 Después, di «Discord» y elige el canal. Zero envía la orden al cliente de
 escritorio sin navegar a Discord y verifica el canal conectado. Si ya estás
 en otra llamada, sal de ella antes de pedir el otro canal.
+
+Di «Sal de la llamada» para colgar. Zero usa el vínculo RPC y, si la
+autorización ya no es válida o no hay vínculo, pulsa **Desconectar** en el
+panel de voz de Discord y confirma que el panel desaparece. Si Discord rechaza
+la autorización (`invalid_client`), vuelve a vincular: en el portal la
+aplicación debe seguir con **Public Client** activo y el mismo Application ID.
 
 La rutina visual funciona también sin vincular Discord. Zero abre Discord de
 escritorio si hace falta, trae su ventana al frente y ejecuta el TAS si están

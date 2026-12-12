@@ -57,6 +57,28 @@ class AppSettingsTests(unittest.TestCase):
         self.path.write_text(json.dumps({"log_enabled": "si"}), encoding="utf-8")
         self.assertTrue(app_settings.activity_log_enabled())
 
+    def test_ui_scale_and_font_scale_stay_within_their_ranges(self):
+        self.assertEqual(app_settings.ui_scale(), 100)
+        self.assertEqual(app_settings.chat_font_scale(), 100)
+        app_settings.save_settings({"ui_scale": 150, "chat_font_scale": 130})
+        self.assertEqual(app_settings.ui_scale(), 150)
+        self.assertEqual(app_settings.chat_font_scale(), 130)
+        self.path.write_text(json.dumps({"ui_scale": 400, "chat_font_scale": 5}), encoding="utf-8")
+        self.assertEqual(app_settings.ui_scale(), 100)
+        self.assertEqual(app_settings.chat_font_scale(), 100)
+
+    def test_window_geometry_keeps_only_known_windows_and_valid_rects(self):
+        self.assertIsNone(app_settings.window_geometry("settings"))
+        app_settings.save_window_geometry("settings", 820, 700, 40, 60)
+        self.assertEqual(app_settings.window_geometry("settings"), [820, 700, 40, 60])
+        app_settings.save_window_geometry("desconocida", 820, 700, 40, 60)
+        self.assertIsNone(app_settings.window_geometry("desconocida"))
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        data["windows"]["logs"] = ["ancho", 700, 40, 60]
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIsNone(app_settings.window_geometry("logs"))
+        self.assertEqual(app_settings.window_geometry("settings"), [820, 700, 40, 60])
+
 
 class SettingsMigrationTests(unittest.TestCase):
     def setUp(self):

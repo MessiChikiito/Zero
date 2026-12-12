@@ -83,6 +83,8 @@ class MusicPicker:
         self.window.update_idletasks()
         width, height = self.width, self.window.winfo_reqheight()
         left, top, right, bottom = self.bounds
+        width = min(width, max(240, right - left - 2 * MARGIN))
+        height = min(height, max(160, bottom - top - 2 * MARGIN))
         if self.anchor is not None:
             x, y = self.anchor[0], self.anchor[1] + self.anchor[3] + MARGIN
         else:

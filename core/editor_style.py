@@ -20,10 +20,12 @@ def editor_theme(window):
     style.configure("Zero.TButton", background=SURFACE, foreground=TEXT, bordercolor=BORDER,
                     lightcolor=SURFACE, darkcolor=SURFACE, padding=(9, 5), font=("Segoe UI", 9))
     style.map("Zero.TButton", background=[("pressed", SELECT), ("active", PANEL)],
-              foreground=[("disabled", MUTED)])
+              foreground=[("disabled", MUTED)], bordercolor=[("focus", ACCENT)],
+              lightcolor=[("focus", ACCENT)])
     style.configure("Primary.Zero.TButton", background=ACCENT, foreground=BG,
                     bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT)
-    style.map("Primary.Zero.TButton", background=[("pressed", SIGNAL), ("active", ACCENT_HOVER)])
+    style.map("Primary.Zero.TButton", background=[("pressed", SIGNAL), ("active", ACCENT_HOVER)],
+              lightcolor=[("focus", ACCENT_HOVER)])
     for control in ("TEntry", "TCombobox"):
         name = f"Zero.{control}"
         style.configure(name, fieldbackground=SURFACE, background=SURFACE, foreground=TEXT,
@@ -49,10 +51,32 @@ def editor_theme(window):
     style.configure("Zero.TSeparator", background=BORDER)
     style.configure("Zero.Vertical.TScrollbar", background=BORDER, troughcolor=PANEL,
                     bordercolor=PANEL, lightcolor=SURFACE, darkcolor=SURFACE, arrowcolor=MUTED)
+    style.configure("Zero.Horizontal.TScale", background=BG, troughcolor=SURFACE, bordercolor=BORDER,
+                    lightcolor=ACCENT, darkcolor=SURFACE, sliderthickness=16, sliderlength=18,
+                    gripcount=0)
 
     for name, value in (("background", SURFACE), ("foreground", TEXT),
                         ("selectBackground", SELECT), ("selectForeground", TEXT)):
         window.option_add(f"*TCombobox*Listbox.{name}", value)
+
+    # Estilos genéricos oscuros: una pestaña que se construye en caliente no
+    # parpadea en claro antes de recibir su estilo Zero.*.
+    style.configure("TFrame", background=BG)
+    style.configure("TLabel", background=BG, foreground=TEXT)
+    style.configure("TButton", background=SURFACE, foreground=TEXT, bordercolor=BORDER,
+                    lightcolor=SURFACE, darkcolor=SURFACE)
+    style.configure("TEntry", fieldbackground=SURFACE, foreground=TEXT, insertcolor=SIGNAL)
+    style.configure("TCombobox", fieldbackground=SURFACE, background=SURFACE, foreground=TEXT,
+                    arrowcolor=TEXT)
+    style.configure("TCheckbutton", background=BG, foreground=TEXT)
+    style.configure("TNotebook", background=BG)
+    style.configure("TNotebook.Tab", background=SURFACE, foreground=MUTED)
+    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, foreground=TEXT)
+    style.configure("TSeparator", background=BORDER)
+    style.configure("TScale", background=BG, troughcolor=SURFACE, bordercolor=BORDER)
+    style.configure("Horizontal.TScale", background=BG, troughcolor=SURFACE, bordercolor=BORDER)
+    style.configure("Vertical.TScrollbar", background=BORDER, troughcolor=PANEL, arrowcolor=MUTED)
+    style.configure("Horizontal.TScrollbar", background=BORDER, troughcolor=PANEL, arrowcolor=MUTED)
     return style
 
 
@@ -87,13 +111,8 @@ def style_caption(window):
         window.bind("<Map>", apply, add="+")
 
 
-def style_editor(window, primary):
-    from core.app_settings import apply_panel_opacity
-
-    editor_theme(window)
-    style_caption(window)
-    apply_panel_opacity(window)
-    window.configure(bg=BG)
+def style_widgets(window, primary=None):
+    """Aplica los estilos de Zero a los widgets de una ventana o página."""
     styles = {
         "TFrame", "TLabel", "TButton", "TEntry", "TCombobox", "TNotebook",
         "TCheckbutton", "Treeview", "TSeparator",
@@ -108,9 +127,21 @@ def style_editor(window, primary):
             widget.configure(style=f"Zero.{kind}")
         elif kind == "TScrollbar":
             widget.configure(style="Zero.Vertical.TScrollbar")
+        elif kind == "TScale":
+            widget.configure(style="Zero.Horizontal.TScale")
         if kind == "TCombobox":
             apply_dropdown_opacity(widget)
         children.extend(widget.winfo_children())
+
+
+def style_editor(window, primary):
+    from core.app_settings import apply_panel_opacity
+
+    editor_theme(window)
+    style_caption(window)
+    apply_panel_opacity(window)
+    window.configure(bg=BG)
+    style_widgets(window, primary)
 
 
 def apply_dropdown_opacity(combobox):
@@ -131,3 +162,40 @@ def refresh_window_opacity(root):
         if widget.winfo_class() == "TCombobox":
             apply_dropdown_opacity(widget)
         widgets.extend(widget.winfo_children())
+
+_STYLE_FONT_NAMES = (
+    "Zero.TLabel", "Zero.TButton", "Primary.Zero.TButton", "Zero.TNotebook.Tab",
+    "Zero.TCheckbutton", "Zero.Treeview", "Zero.Treeview.Heading",
+    "Hud.Primary.Zero.TButton", "Zero.TEntry", "Zero.TCombobox",
+)
+_STYLE_POINTS = {}
+
+
+def rescale_style_fonts(window, scaling):
+    """Rehace las fuentes de los estilos ttk cuando cambia el DPI."""
+    from tkinter import font as tkfont
+
+    style = ttk.Style(window)
+    for name in _STYLE_FONT_NAMES:
+        spec = style.lookup(name, "font")
+        if not spec:
+            continue
+        try:
+            actual = tkfont.Font(root=window, font=spec).actual()
+        except Exception:
+            continue
+        points = _STYLE_POINTS.get(name)
+        if points is None:
+            points = actual.get("size")
+            if not isinstance(points, int) or points <= 0:
+                continue
+            _STYLE_POINTS[name] = points
+        styles = []
+        if actual.get("weight") == "bold":
+            styles.append("bold")
+        if actual.get("slant") == "italic":
+            styles.append("italic")
+        try:
+            style.configure(name, font=(actual["family"], -max(6, round(points * scaling)), *styles))
+        except Exception:
+            continue

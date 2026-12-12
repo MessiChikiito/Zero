@@ -13,7 +13,9 @@ from core.ui_theme import (
     ACCENT, BORDER, DISPLAY_FONT, HUD_ERROR, HUD_LISTEN, HUD_PANEL, HUD_SIGNAL, HUD_WARN,
     SIGNAL, SURFACE, TEXT, color_profiles, hud_color,
 )
+from core.ui_layout import Debouncer
 from core.voice_hud import VoicePanelView, monitor_bounds, monitor_choices, paint_voice_edge
+from core.window_state import follow_dpi, remember, restore
 
 
 PREVIEW_STATES = {
@@ -47,9 +49,11 @@ class VoiceHudEditor:
         self.window = tk.Toplevel(parent)
         self.window.title("Zero · Editor del panel de voz")
         self.window.transient(parent)
-        self.window.geometry("1060x635")
-        self.window.minsize(960, 570)
+        restore(self.window, "hud_editor", 1060, 635, min_width=860, min_height=520)
+        remember(self.window, "hud_editor")
+        follow_dpi(self.window, on_rescale=lambda _ratio: self._preview_debounce.schedule())
         self.window.protocol("WM_DELETE_WINDOW", self._close)
+        self._preview_debounce = Debouncer(self.window, 30, self.refresh_preview)
         self.demo = demo
         self.saved = voice_hud_settings()
         self.variables = {
@@ -127,7 +131,7 @@ class VoiceHudEditor:
         self.canvas = tk.Canvas(parent, width=490, height=380, bg=HUD_PANEL,
                                 highlightbackground=BORDER, highlightthickness=1, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Configure>", self.refresh_preview)
+        self.canvas.bind("<Configure>", lambda _event: self._preview_debounce.schedule())
         self.canvas.bind("<ButtonPress-1>", self._begin_drag)
         self.canvas.bind("<B1-Motion>", self._move_panel)
         self.canvas.bind("<ButtonRelease-1>", self._end_drag)
