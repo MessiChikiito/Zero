@@ -438,6 +438,52 @@ class SettingsWindowTests(unittest.TestCase):
         # 690 px de ventana menos márgenes; cada pestaña añade 22 px de relleno.
         self.assertLess(text + 22 * len(labels), 660)
 
+    def test_profile_name_field_and_save_button_are_easy_to_tell_apart(self):
+        from tkinter import ttk
+
+        window = zero_chat.SettingsWindow(self.root, on_restart=lambda: None)
+        self.addCleanup(window.window.destroy)
+        window._ensure_tab("colors")
+        self.root.update()
+
+        style = ttk.Style(self.root)
+        self.assertNotEqual(style.lookup("Zero.TEntry", "fieldbackground"),
+                            style.lookup("Zero.TButton", "background"))
+        self.assertNotEqual(style.lookup("Zero.TEntry", "bordercolor"),
+                            style.lookup("Zero.TEntry", "bordercolor", ["focus"]))
+        self.assertEqual(str(window.save_color_button.cget("style")), "Primary.Zero.TButton")
+
+    def test_enter_in_the_profile_field_saves_the_profile(self):
+        import core.ui_theme as ui_theme
+
+        colors_path = Path(self._temp.name) / "colors-v1.json"
+        patcher = mock.patch.object(ui_theme, "COLOR_PATH", colors_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        window = zero_chat.SettingsWindow(self.root, on_restart=lambda: None)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(2)
+        self.root.update()
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+
+        field = next(widget for widget in walk(window._tab_pages["colors"].content)
+                     if widget.winfo_class() == "TEntry")
+        field.focus_force()
+        self.root.update()
+        field.delete(0, "end")
+        field.insert(0, "Perfil de prueba")
+        field.event_generate("<Return>")
+        self.root.update()
+
+        profiles, _active = ui_theme.color_profiles()
+        self.assertIn("Perfil de prueba", profiles)
+        self.assertIn("Perfil de prueba", window.status.get())
+
     def test_chat_history_toggle_is_saved(self):
         window = zero_chat.SettingsWindow(self.root)
         self.addCleanup(window.window.destroy)

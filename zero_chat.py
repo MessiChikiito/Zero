@@ -2034,10 +2034,13 @@ class SettingsWindow:
             controls = ttk.Frame(parent)
             controls.pack(fill="x", pady=(8, 0))
             ttk.Label(controls, text=title).pack(anchor="w")
-            ttk.Entry(controls, textvariable=name).pack(fill="x", pady=(2, 4))
+            field = ttk.Entry(controls, textvariable=name)
+            field.pack(fill="x", pady=(3, 5))
+            field.bind("<Return>", lambda _event: apply(True))
             buttons = ttk.Frame(controls)
             buttons.pack(fill="x")
-            save_button = ttk.Button(buttons, text="Guardar perfil", command=lambda: apply(True))
+            save_button = ttk.Button(buttons, text="Guardar perfil", style="Primary.Zero.TButton",
+                                     command=lambda: apply(True))
             save_button.pack(fill="x")
             apply_button = None
             if self._on_restart is not None:

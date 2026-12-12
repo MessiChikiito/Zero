@@ -35,6 +35,12 @@ def editor_theme(window):
                   fieldbackground=[("readonly", SURFACE), ("disabled", PANEL)],
                   foreground=[("disabled", MUTED)],
                   selectbackground=[("!disabled", SELECT)], selectforeground=[("!disabled", TEXT)])
+    # Los campos de texto se hunden en el fondo para distinguirse de los botones.
+    style.configure("Zero.TEntry", fieldbackground=BG, background=BG, lightcolor=BG, darkcolor=BG,
+                    bordercolor=BORDER, insertcolor=SIGNAL, padding=(10, 7))
+    style.map("Zero.TEntry", bordercolor=[("focus", SIGNAL)], lightcolor=[("focus", SIGNAL)],
+              fieldbackground=[("readonly", BG), ("disabled", PANEL)],
+              selectbackground=[("!disabled", SELECT)], selectforeground=[("!disabled", TEXT)])
     style.configure("Zero.TNotebook", background=BG, bordercolor=BORDER,
                     lightcolor=BG, darkcolor=BG)
     style.configure("Zero.TNotebook.Tab", background=SURFACE, foreground=MUTED, padding=(11, 7),
@@ -65,7 +71,7 @@ def editor_theme(window):
     style.configure("TLabel", background=BG, foreground=TEXT)
     style.configure("TButton", background=SURFACE, foreground=TEXT, bordercolor=BORDER,
                     lightcolor=SURFACE, darkcolor=SURFACE)
-    style.configure("TEntry", fieldbackground=SURFACE, foreground=TEXT, insertcolor=SIGNAL)
+    style.configure("TEntry", fieldbackground=BG, foreground=TEXT, insertcolor=SIGNAL, bordercolor=BORDER)
     style.configure("TCombobox", fieldbackground=SURFACE, background=SURFACE, foreground=TEXT,
                     arrowcolor=TEXT)
     style.configure("TCheckbutton", background=BG, foreground=TEXT)
@@ -124,7 +130,10 @@ def style_widgets(window, primary=None):
         if widget is primary:
             widget.configure(style="Primary.Zero.TButton")
         elif kind in styles:
-            widget.configure(style=f"Zero.{kind}")
+            # Respeta el estilo explícito (por ejemplo, un botón principal ya marcado).
+            current = str(widget.cget("style")) if kind in {"TButton", "TEntry"} else ""
+            if not current or current == f"Zero.{kind}":
+                widget.configure(style=f"Zero.{kind}")
         elif kind == "TScrollbar":
             widget.configure(style="Zero.Vertical.TScrollbar")
         elif kind == "TScale":
