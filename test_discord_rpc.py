@@ -122,6 +122,59 @@ class DiscordRPCTests(unittest.IsolatedAsyncioTestCase):
         rpc.command.assert_not_called()
 
 
+class DiscordChannelListTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lists_voice_channels_from_every_guild_and_skips_text_channels(self):
+        class RPC:
+            async def command(self, name, args=None):
+                if name == "GET_GUILDS":
+                    return {"guilds": [
+                        {"id": SERVER, "name": "Los Papus"},
+                        {"id": OTHER, "name": "Taller"},
+                        {"id": "sin-nombre", "name": ""},
+                    ]}
+                return {"channels": [
+                    {"id": PLAY, "name": "#general", "type": 0},
+                    {"id": TALK, "name": "Hablar", "type": 2},
+                ]}
+
+        destinations = await discord_rpc._voice_destinations(RPC())
+        self.assertEqual(
+            [(item.guild, item.channel, item.channel_id) for item in destinations],
+            [("Los Papus", "Hablar", TALK), ("Taller", "Hablar", TALK)],
+        )
+
+    async def test_join_by_id_skips_the_server_and_channel_lookup(self):
+        calls = []
+
+        class RPC:
+            selected = None
+
+            async def command(self, name, args=None, **_kwargs):
+                calls.append((name, args))
+                if name == "GET_SELECTED_VOICE_CHANNEL":
+                    return self.selected
+                if name == "SELECT_VOICE_CHANNEL":
+                    self.selected = {"id": args["channel_id"], "guild_id": OTHER}
+                    return self.selected
+                return None
+
+        destination = discord_rpc.VoiceDestination(OTHER, "Taller", TALK, "Cocina")
+        message, status = await discord_rpc._select_voice_channel(
+            RPC(), OTHER, TALK, destination.label, Mock(),
+        )
+        self.assertEqual(status, "verified")
+        self.assertIn("«Cocina» de Taller", message)
+        self.assertEqual([name for name, _ in calls], ["GET_SELECTED_VOICE_CHANNEL",
+                                                       "SELECT_VOICE_CHANNEL", "GET_SELECTED_VOICE_CHANNEL"])
+
+    def test_channel_list_and_join_need_a_link(self):
+        destination = discord_rpc.VoiceDestination(OTHER, "Taller", TALK, "Cocina")
+        with patch.object(discord_rpc, "_active_config", return_value=None):
+            with self.assertRaisesRegex(discord_rpc.DiscordRPCError, "Vincula Discord"):
+                discord_rpc.list_voice_channels(Mock())
+            self.assertIsNone(discord_rpc.join_linked_channel(destination, Mock()))
+
+
 class DiscordTokenErrorTests(unittest.TestCase):
     @staticmethod
     def _rejection(status, error):

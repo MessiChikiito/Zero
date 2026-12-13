@@ -287,6 +287,22 @@ class ZeroBrowserTests(unittest.TestCase):
         self.assertIn("20%", message)
         self.assertIn("-10", window.evaluate_js.call_args.args[0])
 
+    def test_volume_can_be_set_to_an_exact_level(self):
+        from core import zero_browser
+
+        window = mock.Mock()
+        window.get_current_url.return_value = "https://music.youtube.com/watch?v=khnokW3Mw24"
+        window.evaluate_js.return_value = 45
+        message, status = zero_browser._browser_action(window, "volume", None, 45)
+        self.assertEqual(status, "verified")
+        self.assertIn("45%", message)
+        self.assertIn("45", window.evaluate_js.call_args.args[0])
+
+        message, status = zero_browser._browser_action(window, "volume", None, 140)
+        self.assertIn("100", window.evaluate_js.call_args.args[0])
+        message, status = zero_browser._browser_action(window, "volume", None, "alto")
+        self.assertEqual(status, "error")
+
     def test_volume_reports_when_the_player_has_no_track(self):
         from core import zero_browser
 

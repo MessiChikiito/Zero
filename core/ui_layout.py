@@ -15,14 +15,41 @@ from ctypes import wintypes
 
 
 _PER_MONITOR_V2 = -4
-
 _SPI_GETWORKAREA = 0x0030
-
 _MONITOR_DEFAULTTONEAREST = 2
-
 _GA_ROOT = 2
-
 _LOGPIXELSX = 88
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_WS_EX_APPWINDOW = 0x00040000
+
+
+def mark_tool_window(window):
+    """Saca una ventana flotante de la barra de tareas y de Alt+Tab.
+
+    Los overlays de Zero (barra del reproductor, PiP, cuadro de voz, selectores)
+    son parte del escritorio: no deben dejar un botón en la barra de tareas.
+    """
+    try:
+        window.attributes("-toolwindow", True)
+        return True
+    except Exception:
+        pass
+    try:
+        import win32gui
+
+        handle = win32gui.GetAncestor(window.winfo_id(), _GA_ROOT)
+        if not handle:
+            return False
+        estilo = win32gui.GetWindowLong(handle, _GWL_EXSTYLE)
+        nuevo = (estilo | _WS_EX_TOOLWINDOW) & ~_WS_EX_APPWINDOW
+        if nuevo != estilo:
+            win32gui.SetWindowLong(handle, _GWL_EXSTYLE, nuevo)
+            win32gui.SetWindowPos(handle, 0, 0, 0, 0, 0,
+                                  0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+        return True
+    except Exception:
+        return False
 
 
 
@@ -283,6 +310,56 @@ def work_area(window=None) -> tuple[int, int, int, int]:
 
 
 
+
+
+def monitor_rects() -> list[dict]:
+    """Rectángulos de todos los monitores, el principal primero."""
+    if os.name != "nt":
+        return [{"rect": (0, 0, 1920, 1080), "work": (0, 0, 1920, 1040), "primary": True}]
+    found: list[dict] = []
+    try:
+        user32 = ctypes.windll.user32
+
+        def callback(handle, _dc, _rect, _data):
+            info = MONITORINFO()
+            info.cbSize = ctypes.sizeof(MONITORINFO)
+            if user32.GetMonitorInfoW(ctypes.c_void_p(handle), ctypes.byref(info)):
+                monitor = info.rcMonitor
+                work = info.rcWork
+                found.append({
+                    "rect": (monitor.left, monitor.top, monitor.right, monitor.bottom),
+                    "work": (work.left, work.top, work.right, work.bottom),
+                    "primary": bool(info.dwFlags & 1),
+                })
+            return True
+
+        proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                       ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+        user32.EnumDisplayMonitors(None, None, proc_type(callback), 0)
+    except (AttributeError, OSError):
+        return [{"rect": (0, 0, 1920, 1080), "work": (0, 0, 1920, 1040), "primary": True}]
+    if not found:
+        return [{"rect": (0, 0, 1920, 1080), "work": (0, 0, 1920, 1040), "primary": True}]
+    found.sort(key=lambda item: (not item["primary"], item["rect"][0], item["rect"][1]))
+    return found
+
+
+def monitor_geometry(window=None) -> tuple[int, int, int, int]:
+    """Rectángulo completo del monitor donde está la ventana."""
+    if os.name == "nt":
+        try:
+            user32 = ctypes.windll.user32
+            handle = _root_handle(window) if window is not None else 0
+            if handle:
+                monitor = user32.MonitorFromWindow(ctypes.c_void_p(handle), _MONITOR_DEFAULTTONEAREST)
+                info = MONITORINFO()
+                info.cbSize = ctypes.sizeof(MONITORINFO)
+                if monitor and user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
+                    rect = info.rcMonitor
+                    return rect.left, rect.top, rect.right, rect.bottom
+        except (AttributeError, OSError):
+            pass
+    return 0, 0, *work_area(window)[2:]
 
 
 def anchor_position(anchor, width, height, area, margin, offset=(0, 0)):
@@ -547,7 +624,7 @@ def watch_dpi(window, callback, interval_ms=800, slow_interval_ms=None, should_s
 
 
 def place_pixels(window, width, height, x, y, *, margin=0, min_width=None, min_height=None):
-    """Coloca la ventana con tama?os ya en p?xeles, dentro del monitor."""
+    """Coloca la ventana con tamaños ya en píxeles, dentro del monitor."""
     area = work_area(window)
     final_w, final_h, x, y = clamp_rect(int(width), int(height), int(x), int(y), area, margin)
     window.geometry(f"{final_w}x{final_h}+{x}+{y}")
@@ -570,8 +647,8 @@ def resize_window_by(window, ratio, *, margin=12):
 def rescale_widget_fonts(root, scaling):
     """Rehace las fuentes en puntos de una ventana con la escala nueva.
 
-    Guarda el tama?o original en puntos de cada widget para que repetir la
-    operaci?n al cambiar varias veces de monitor no acumule escalado.
+    Guarda el tamaño original en puntos de cada widget para que repetir la
+    operación al cambiar varias veces de monitor no acumule escalado.
     """
     from tkinter import font as tkfont
 
@@ -596,7 +673,7 @@ def rescale_widget_fonts(root, scaling):
         if points is None:
             points = actual.get("size")
             if not isinstance(points, int) or points <= 0:
-                # Ya est? en p?xeles (o no se puede leer): no se vuelve a escalar.
+                # Ya está en píxeles (o no se puede leer): no se vuelve a escalar.
                 continue
             widget._zero_font_points = points
         try:

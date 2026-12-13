@@ -53,7 +53,7 @@ def find_songs(queries, limit=6):
     return tuple(songs.values())
 
 
-def fetch_cover(url):
+def fetch_cover(url, size=(44, 44)):
     import requests
     from PIL import Image, ImageOps
 
@@ -73,6 +73,6 @@ def fetch_cover(url):
         with Image.open(BytesIO(data)) as image:
             if image.width > 1024 or image.height > 1024:
                 return None
-            return ImageOps.fit(image.convert("RGB"), (44, 44), Image.Resampling.LANCZOS)
+            return ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS)
     except (requests.RequestException, OSError, ValueError, Image.DecompressionBombError):
         return None

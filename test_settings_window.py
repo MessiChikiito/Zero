@@ -1,4 +1,5 @@
 import tempfile
+import time
 import tkinter as tk
 import unittest
 from pathlib import Path
@@ -40,6 +41,114 @@ class SettingsWindowTests(unittest.TestCase):
         window.log_enabled.set(True)
         window._toggle_log()
         self.assertTrue(app_settings.read_settings()["log_enabled"])
+
+    def test_discord_presence_toggle_is_saved_and_announced(self):
+        events = []
+        window = zero_chat.SettingsWindow(self.root, on_discord_presence=events.append)
+        self.addCleanup(window.window.destroy)
+        self.assertFalse(window.discord_presence.get())
+
+        patcher = mock.patch("core.discord_rpc.linked_client_id", return_value="1577799706489135204")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        window.discord_presence.set(True)
+        window._toggle_discord_presence()
+        self.assertTrue(app_settings.read_settings()["discord_presence"])
+        self.assertEqual(events, [True])
+
+        window.discord_presence.set(False)
+        window._toggle_discord_presence()
+        self.assertFalse(app_settings.read_settings()["discord_presence"])
+        self.assertEqual(events, [True, False])
+
+    def test_mini_player_tab_saves_its_options(self):
+        events = []
+        window = zero_chat.SettingsWindow(self.root, on_mini_player=events.append)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(4)
+        self.root.update()
+
+        self.assertFalse(window.mini_player.get())
+        window.mini_player.set(True)
+        window._toggle_mini_player()
+        self.assertTrue(app_settings.read_settings()["mini_player"])
+        self.assertEqual(events, [True])
+
+        window.player_pattern.set("Onda")
+        window.player_fps.set("60 fps")
+        window._save_player_backdrop()
+        self.assertEqual(app_settings.mini_player_pattern(0), "onda")
+        self.assertEqual(app_settings.mini_player_fps(), 60)
+
+        window.player_width.set(700)
+        window._save_player_width()
+        self.assertEqual(app_settings.mini_player_width(0), 700)
+
+        window.player_speed.set(2.4)
+        window._save_player_speed()
+        self.assertAlmostEqual(app_settings.mini_player_speed(), 2.4, places=2)
+
+        window.sync_mini_player(False)
+        self.assertFalse(window.mini_player.get())
+
+    def test_player_tab_has_one_column_per_group_of_options(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(4)
+        self.root.update()
+
+        self.assertTrue(window._monitor_boxes)
+        self.assertIn(0, window._monitor_boxes)
+        self.assertEqual(window.player_monitor.get(), "Monitor 1")
+
+        window._monitor_boxes[0].set(True)
+        window._save_player_monitors()
+        self.assertIn(0, app_settings.mini_player_monitors())
+
+    def test_player_tab_previews_the_animation(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(4)
+        self.root.update()
+
+        self.assertEqual(window.preview.winfo_class(), "Canvas")
+        deadline = time.time() + 15
+        while time.time() < deadline and not window._preview_frames:
+            window._preview_tick()
+            self.root.update()
+            time.sleep(0.05)
+        self.assertTrue(window._preview_frames)
+
+        before = window._preview_phase
+        window._preview_tick()
+        self.assertGreater(window._preview_phase, before)
+        window._stop_preview()
+
+    def test_settings_window_opens_big_and_text_rewraps(self):
+        window = zero_chat.SettingsWindow(self.root)
+        self.addCleanup(window.window.destroy)
+        window.tabs.select(3)
+        self.root.update()
+        page = window.window.nametowidget(window.tabs.select())
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from walk(child)
+
+        labels = [w for w in walk(page)
+                  if w.winfo_class() in {"TLabel", "Label"} and int(w.cget("wraplength") or 0) > 0]
+        self.assertTrue(labels)
+        before = int(labels[0].cget("wraplength"))
+
+        window.window.geometry("1120x900")
+        for _ in range(6):
+            self.root.update()
+            time.sleep(0.05)
+
+        self.assertGreaterEqual(window.window.winfo_width(), 1000)
+        self.assertGreater(int(labels[0].cget("wraplength")), before)
 
     def test_one_opacity_applies_to_chat_voice_panel_and_dropdowns(self):
         from core.hud_settings import HudSettings
@@ -290,8 +399,9 @@ class SettingsWindowTests(unittest.TestCase):
     def test_indicator_and_interface_colors_live_in_separate_tabs(self):
         window = zero_chat.SettingsWindow(self.root)
         self.addCleanup(window.window.destroy)
-        self.assertEqual(len(window.tabs.tabs()), 7)
-        self.assertEqual(window.tabs.tab(4, "text"), "Datos")
+        self.assertEqual(len(window.tabs.tabs()), 8)
+        self.assertEqual(window.tabs.tab(4, "text"), "Reproductor")
+        self.assertEqual(window.tabs.tab(5, "text"), "Datos")
         self.assertIsNotNone(window.save_color_button)
 
         def labels(index):
@@ -320,7 +430,7 @@ class SettingsWindowTests(unittest.TestCase):
     def test_lazy_tabs_are_styled_when_they_are_built(self):
         window = zero_chat.SettingsWindow(self.root)
         self.addCleanup(window.window.destroy)
-        for index in (1, 2, 5):
+        for index in (1, 2, 6):
             window.tabs.select(index)
             self.root.update()
             page = window.window.nametowidget(window.tabs.tabs()[index])
@@ -434,7 +544,7 @@ class SettingsWindowTests(unittest.TestCase):
         text = sum(tkfont.nametofont("TkDefaultFont").measure(label) for label in labels)
 
         self.assertEqual(labels, ["Comandos de voz", "Panel de voz", "Colores", "General",
-                                  "Datos", "Calibración de voz", "Ventanas"])
+                                  "Reproductor", "Datos", "Calibración de voz", "Ventanas"])
         # 690 px de ventana menos márgenes; cada pestaña añade 22 px de relleno.
         self.assertLess(text + 22 * len(labels), 660)
 

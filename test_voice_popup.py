@@ -580,3 +580,131 @@ class VoicePopupTests(unittest.TestCase):
         self.assertEqual(VoiceCalibration._profile_group(SHOW_OPERA_TRACK), ("Música", "YouTube Music"))
         self.assertEqual(VoiceCalibration._profile_name(SHOW_OPERA_TRACK),
                          "Abre reproductor de música (maximizado)")
+
+    def test_next_and_close_commands_act_on_the_discord_channel_list(self):
+        from core.voice_intent import CLOSE_POPUP, MUSIC_MORE
+
+        chat = ZeroChat.__new__(ZeroChat)
+        chat._ai_hud_pending = False
+        chat.accept_voice_command = True
+        chat.busy = False
+        chat.pending_voice_command = None
+        chat.voice_popup = Mock()
+        chat.voice_popup._media_active = False
+        chat.voice_popup.explosion_active = False
+        chat._handsfree = False
+        chat._music_picker = None
+        chat._discord_picker = Mock()
+        chat._discord_destinations = (Mock(),)
+        chat._discord_next_page = Mock()
+        chat._close_discord_picker = Mock()
+
+        with patch("zero_chat.log"):
+            chat._on_voice_command(MUSIC_MORE)
+            chat._discord_next_page.assert_called_once_with()
+            chat._on_voice_command(CLOSE_POPUP)
+        chat._close_discord_picker.assert_called_once_with()
+
+    def test_discord_picker_closes_when_its_timer_expires(self):
+        chat = ZeroChat.__new__(ZeroChat)
+        chat._discord_hud_job = "timer"
+        chat._discord_picker = Mock()
+        chat._close_discord_picker = Mock()
+
+        chat._discord_hud_idle()
+
+        chat._close_discord_picker.assert_called_once_with()
+        self.assertIsNone(chat._discord_hud_job)
+
+    def test_typed_next_and_close_act_on_the_discord_channel_list(self):
+        chat = ZeroChat.__new__(ZeroChat)
+        chat.busy = False
+        chat._placeholder_active = False
+        chat.entry = Mock()
+        chat.entry.get.return_value = "siguiente"
+        chat._discord_picker = Mock()
+        chat._discord_next_page = Mock()
+        chat._close_discord_picker = Mock()
+        chat._append = Mock()
+
+        chat._send()
+        chat._discord_next_page.assert_called_once_with(voice=False)
+
+        chat.entry.get.return_value = "cerrar"
+        chat._send()
+        chat._close_discord_picker.assert_called_once_with()
+
+    def test_channel_picker_command_opens_the_list_and_has_a_calibration_label(self):
+        from core.voice_intent import DISCORD_CHANNEL_PICKER
+        from zero_chat import VoiceCalibration
+
+        chat = ZeroChat.__new__(ZeroChat)
+        chat._ai_hud_pending = False
+        chat.accept_voice_command = True
+        chat.busy = False
+        chat.pending_voice_command = None
+        chat.voice_popup = Mock()
+        chat.voice_popup._media_active = False
+        chat.voice_popup.explosion_active = False
+        chat._open_discord_picker = Mock()
+
+        with patch("zero_chat.log"):
+            chat._on_voice_command(DISCORD_CHANNEL_PICKER)
+        chat._open_discord_picker.assert_called_once_with()
+        self.assertEqual(VoiceCalibration._profile_group(DISCORD_CHANNEL_PICKER), ("Discord", "Elegir canal"))
+        self.assertEqual(VoiceCalibration._profile_name(DISCORD_CHANNEL_PICKER), "Canales de voz de Discord")
+
+    def test_now_playing_reads_only_the_zero_browser_and_shows_its_card(self):
+        from core import zero_media
+        from core.windows_media import MediaPlayback
+
+        class InlineThread:
+            def __init__(self, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        chat = ZeroChat.__new__(ZeroChat)
+        chat.events = Mock()
+        chat.voice_popup = Mock()
+        found = zero_media.Playback(
+            MediaPlayback("Magnetic", "ILLIT", source="Zero", playback="Playing", artist="ILLIT"),
+            "https://lh3.googleusercontent.com/x=w60-h60",
+        )
+        with (
+            patch.object(zero_media, "playback", return_value=found),
+            patch.object(zero_media, "cover", return_value="cover-image"),
+            patch("core.windows_media.now_playing") as windows_media,
+            patch("zero_chat.threading.Thread", InlineThread),
+        ):
+            chat._run_windows_media(None)
+        windows_media.assert_not_called()
+        chat.events.put.assert_called_once_with(
+            ("windows_media", "Magnetic", "ILLIT", "result", "cover-image", True, ""),
+        )
+
+    def test_now_playing_reports_when_the_zero_browser_is_silent(self):
+        from core import zero_media
+
+        class InlineThread:
+            def __init__(self, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        chat = ZeroChat.__new__(ZeroChat)
+        chat.events = Mock()
+        chat.voice_popup = Mock()
+        with (
+            patch.object(zero_media, "playback", return_value=None),
+            patch("core.windows_media.now_playing") as windows_media,
+            patch("zero_chat.threading.Thread", InlineThread),
+        ):
+            chat._run_windows_media(None)
+        windows_media.assert_not_called()
+        chat.events.put.assert_called_once_with((
+            "windows_media", "Multimedia", "El navegador de Zero no está reproduciendo nada.",
+            "result", None, True, "",
+        ))

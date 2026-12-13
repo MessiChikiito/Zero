@@ -259,6 +259,42 @@ class AcousticVoiceTests(unittest.TestCase):
         load_transcriber.assert_called_once()
         self.assertEqual([call.args[1] for call in transcribe.call_args_list], [b"wake"])
 
+    def test_followup_scopes_acoustic_matches_and_falls_back_to_transcription(self):
+        from contextlib import nullcontext
+        from core.voice_intent import DISCORD_CALL
+
+        class EndOfAudio(BaseException):
+            pass
+
+        session = threading.Event()
+        audio = Mock()
+        stream = Mock()
+        stream.read.side_effect = [(bytes(1600), False)] * 3 + [EndOfAudio()]
+        audio.RawInputStream.return_value = nullcontext(stream)
+        wake, received = Mock(), Mock()
+        with (
+            patch.dict("sys.modules", {"sounddevice": audio}),
+            patch("core.voice_profile.input_device", return_value=(None, {
+                "default_samplerate": self.rate, "name": "Micrófono de prueba",
+            })),
+            patch("core.voice_profile.compare_wake_audio",
+                  return_value=voice_profile.WakeComparison(0.94, 0.96, temporal=0.8)),
+            patch("core.moonshine_asr.load_transcriber"),
+            patch("core.moonshine_asr.transcribe", side_effect=["Hoy es cero.", "juegos"]) as transcribe,
+            patch.object(voice_acoustic, "recognize_command",
+                         side_effect=[DISCORD_CALL, None]) as recognize,
+            patch.object(wake_word, "read_settings", return_value={"trace": False, "acoustic_only": True}),
+            self.assertRaises(EndOfAudio),
+        ):
+            with patch("core.moonshine_asr.SpeechChunks") as chunks:
+                chunks.return_value.feed.side_effect = [b"wake", b"prompt", b"reply"]
+                wake_word.listen_for_wake_word(wake, received, Mock(), session)
+        self.assertEqual([item.args[0] for item in received.call_args_list],
+                         [DISCORD_CALL, f"{DISCORD_CALL} en juegos"])
+        self.assertEqual([call.args[1] for call in transcribe.call_args_list], [b"wake", b"reply"])
+        self.assertEqual(recognize.call_args_list[1].kwargs["choices"],
+                         (f"{DISCORD_CALL} en juegos", f"{DISCORD_CALL} en hablar", wake_word.CLOSE_POPUP))
+
     def test_hands_free_listens_without_the_wake_word(self):
         from contextlib import nullcontext
 

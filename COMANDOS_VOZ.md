@@ -42,6 +42,9 @@ dictar el título. Para las preguntas abiertas, usa «Oye Zero» o el chat.
 | «Modo desconectado» | Pone tu presencia en **Invisible** en Discord y Steam. Repite la misma orden para volver a **En línea** si ambos ya están invisibles. |
 | «Discord», «Llamada disco», «Llamada de Discord», «Únete a la llamada» o «Métete a la llamada» | Pregunta «¿Juegos o Hablar?». Responde con el canal. |
 | «Llamada de Discord en Juegos» o «Métete a la llamada en Hablar» | Selecciona ese canal de Los Papus. |
+| «Canales de Discord», «Elige un canal de voz» o «Canales de voz» | Muestra un panel con los canales de voz de todos tus servidores (requiere el vínculo RPC). |
+| «Opción uno», «Opción dos»… con el panel de canales abierto | Entra en ese canal de voz en segundo plano. |
+| «Siguiente» o «Cerrar» con el panel de canales abierto | Pasa a la siguiente página o quita el panel. |
 | «Abre una herramienta» | Pregunta por Calculadora, Bloc de notas o Paint. |
 | «Abre un navegador» | Pregunta por Chrome u Opera. |
 | «Abre un sitio» | Pregunta por YouTube, Netflix o Wikipedia. |
@@ -62,7 +65,7 @@ dictar el título. Para las preguntas abiertas, usa «Oye Zero» o el chat.
 | «Log», «Abre el log» o «Abre los registros» | Abre el visor de registros de Zero con filtro y actualización automática. |
 | «Cerrar», «Cierra» o «Cierra el popup» | Cierra el popup de voz. |
 
-Para entrar en llamadas de Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README. «Sal de la llamada» funciona también sin vínculo: Zero pulsa **Desconectar** en el panel de voz de Discord y comprueba que desaparece.
+Para entrar en llamadas de Discord en segundo plano, vincula una aplicación con acceso RPC en **Configuración → General → Vincular Discord…**. Consulta la configuración inicial en el README. Con el vínculo, «Canales de Discord» lista todos los servidores y canales de voz de tu cuenta; no hace falta marcar puntos TAS. «Sal de la llamada» funciona también sin vínculo: Zero pulsa **Desconectar** en el panel de voz de Discord y comprueba que desaparece.
 
 Si Zero muestra «Discord necesita el foco», cambia a Discord con Alt+Tab en un máximo de 12 segundos. Zero continúa con el canal que ya elegiste.
 
@@ -73,9 +76,11 @@ acústico, entrena la frase en **Calibrar voz → Zero → Presencia**.
 
 ## Multimedia y salida de audio
 
-«¿Qué está sonando?» despliega debajo del panel de voz una tarjeta con el
-contenido seleccionado por Windows, sus datos y la portada cuando está
-disponible. También indica si está en pausa.
+«¿Qué está sonando?» despliega debajo del panel de voz una tarjeta con la pista
+que reproduce el **navegador de Zero**: título, artista, portada y si está en
+pausa. No lee la sesión multimedia de Windows ni el audio de Opera u otros
+programas; si el navegador de Zero no está reproduciendo nada, la tarjeta lo
+indica.
 
 «Cambia el audio al monitor», «pasa el sonido a los audífonos» y «audio a la
 PC» seleccionan las salidas que configures en `.env`. También acepta
@@ -248,7 +253,7 @@ y luego di la frase. En modo acústico, una frase sin coincidencia clara no
 ejecuta ninguna orden. Para habilitar la transcripción como respaldo,
 desactiva **Usar solo reconocimiento acústico** en Configuración.
 
-Para **«llamada disco»**, entrena también **Juegos** y **Hablar** como acciones hijas si quieres contestar por voz. En **Añadir orden → Acción padre**, selecciona **Llamada disco** para ver sus opciones.
+Para **«llamada disco»**, entrena también **Juegos** y **Hablar** como acciones hijas si quieres contestar por voz sin transcripción. En **Añadir orden → Acción padre**, selecciona **Llamada disco** para ver sus opciones. Al responder una pregunta de elección, Zero solo compara el audio con las opciones de esa pregunta; si no hay coincidencia acústica, transcribe la respuesta y la busca entre esas mismas opciones.
 
 ## Variantes de la prueba del catálogo
 

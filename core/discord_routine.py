@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path, PureWindowsPath
 
-from core.discord_rpc import DiscordRPCError, join_linked_discord, leave_linked_discord
+from core.discord_rpc import DiscordRPCError, join_linked_channel, join_linked_discord, leave_linked_discord
 from core.voice_intent import DISCORD_CHANNELS, DISCORD_QUESTION
 from tools import autonomy
 from tools.windows_control import focus_window_handle, foreground_window_state, window_at_point
@@ -747,3 +747,21 @@ def join_discord_voice(channel: str | None, *, progress=None) -> tuple[str, str]
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         autonomy.audit("DISCORD_BLOCKED", f"{channel}: {exc}")
         return f"No pude ejecutar la rutina de Discord: {exc}", "blocked"
+
+
+def join_discord_channel(destination) -> tuple[str, str]:
+    """Entra en un canal de voz de cualquier servidor usando el vínculo RPC."""
+    if autonomy.stopped():
+        return "Se detuvo la rutina de Discord.", "blocked"
+    try:
+        linked = join_linked_channel(destination, _check_running)
+    except RuntimeError as exc:
+        autonomy.audit("DISCORD_RPC_BLOCKED", destination.label)
+        return str(exc), "blocked"
+    except OSError:
+        autonomy.audit("DISCORD_RPC_BLOCKED", destination.label)
+        return "No pude acceder a la autorización local de Discord.", "blocked"
+    if linked is None:
+        return "Vincula Discord en Configuración para unirte a canales de otros servidores.", "not_linked"
+    autonomy.audit("DISCORD_RPC", f"{destination.channel} @ {destination.guild}: {linked[1]}")
+    return linked
