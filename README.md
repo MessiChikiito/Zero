@@ -253,18 +253,18 @@ Al cambiar un color o de perfil, ambas previsualizaciones se actualizan en vivo.
     **Calibración de voz** tiene además «Importar calibración de voz…», que
     restaura únicamente las muestras y los perfiles acústicos.
   - **Conversaciones**: guarda el chat en SQLite para buscarlo después («Ver
-    historial…» con buscador y texto completo) y permite borrarlo. Al reiniciar
-    Zero, el chat reaparece con los últimos mensajes de la sesión anterior entre
-    los separadores *Conversación anterior* y *Ahora*.
+    historial…» con buscador y texto completo) y permite borrarlo. El chat se
+    abre vacío: la conversación anterior queda solo en el historial.
   - **Actividad**: resumen de los últimos 30 días con órdenes, porcentaje de
     acierto, latencia media y las órdenes que más fallan (también se puede borrar).
 - **Actualizaciones** (pestaña *General*): compara la copia local con el
   repositorio, lista los cambios nuevos y ofrece «Actualizar ahora» (solo si no
   hay cambios sin confirmar) y reiniciar Zero después.
 
-La barra tiene siete pestañas (Comandos de voz, Panel de voz, Colores, General,
-Datos, Calibración de voz y Ventanas) y caben completas incluso con la ventana en
-su ancho mínimo.
+La barra tiene ocho pestañas (Comandos de voz, Panel de voz, Colores, General,
+Reproductor, Datos, Calibración de voz y Ventanas), abre a 980×860 y los textos
+se reajustan al ancho de la ventana; el texto del chat también crece o se reduce
+con el tamaño de la ventana.
 
 El estado inferior muestra modelo, tokens y latencia de cada respuesta.
 
@@ -677,6 +677,150 @@ abierta entre reinicios (sin anuncios). Si usas el Python de la Microsoft Store,
 Windows redirige esa carpeta al contenedor del paquete; la sesión se conserva
 igual mientras Zero se inicie con el mismo Python.
 
+### Mini reproductor
+
+En el menú de Zero, **Mini reproductor** deja una barra fija de la misma altura
+que la barra de tareas, apoyada en la esquina inferior izquierda y fundida con
+ella mediante un degradado hacia el color real de la barra. Título y artista van
+centrados; a la derecha están canción anterior, reproducir/pausa, canción
+siguiente, aleatorio, «me gusta», **Copiar** el enlace y **⤢** para abrir la
+**PiP**. El fondo se pinta con los colores dominantes de la carátula y se mueve
+en bucle sin cortes; por defecto a la **frecuencia del monitor** (Monitor) y en
+un portátil con batería también baja a 30. Con la **reacción al sonido**
+activada, todos los patrones aceleran con el volumen y la tarjeta respira con la
+música. Todo se
+ajusta en **Configuración → Reproductor** (en dos columnas), activar la barra,
+ancho (420–1100 px, 620 por defecto), patrón (**54** entre ellos *Aurora*,
+*Estrellas*, *Ondas sonoras*, *Rejilla*, *Plasma*, *Hexágonos*, *Cintas*,
+*Espectro*, *Nodos*, *Rayos*, *Túnel de cuadros* y *Fijo*) con **vista previa
+animada** del efecto elegido y **galería** aparte, animación (**Monitor**,
+**60 fps**, **30 fps**), velocidad con deslizador (0,2–3,0 ×) como el ancho y la
+transparencia, reacción al sonido, sensibilidad (0,2–3,0) y
+transparencia. Los efectos 2D (28 escenas: partículas, estrellas, pétalos,
+hexágonos, cubos, plasma, cintas, nodos, espectro, rayos, rejillas, anillos…)
+se dibujan con formas de verdad encima del degradado del
+álbum, no solo con cambios de color. También puedes cambiar el patrón y los fps con clic derecho en la
+
+La barra se puede poner en **uno o varios monitores**: en la pestaña hay una
+casilla por monitor y, justo debajo, un selector **Editar** para elegir de qué
+monitor estás cambiando el **patrón** y el **ancho** (cada monitor puede tener
+los suyos). El botón **Aplicar** guarda el patrón al momento y refresca la vista
+previa; la barra lo toma en menos de un segundo sin reiniciar nada. También puedes cambiar el patrón y los fps con clic derecho en la
+barra, agrupados por Suaves, Brillos, Pulsos, Formas y Quieto. La barra se oculta
+sola mientras
+otra aplicación está a pantalla completa y vuelve al salir. La PiP es la tarjeta
+flotante con los mismos controles más la barra de progreso para buscar dentro de
+la pista; un doble clic en la barra también la abre, y su **✕** solo la oculta.
+Windows 11 no permite incrustar controles dentro de la barra de tareas, por eso
+la barra se apoya encima con transparencia. Los dos extremos no se cortan en
+seco: a cada lado hay una ventana **layered** (`UpdateLayeredWindow`) con alfa
+por píxel que continúa el color del borde y lo desvanece en 96 px con una curva
+suave, así que la tarjeta se disuelve en la barra de tareas sin costura. Esas
+franjas dejan pasar los clics, así que los botones de la barra de tareas siguen
+funcionando.
+
+La tarjeta no se reafirma a ciegas: cada 16 ms solo comprueba quién está en susitio y **sube cuando la tapa la barra de tareas** (o el menú de inicio), además
+de reaccionar al instante cuando Windows cambia de ventana activa, hay un clic
+con captura de ratón o se abre un menú. Si tú pones una ventana encima, manda tu
+ventana: la tarjeta no se pelea con ella. Los dos fundidos son **una sola
+ventana** (degradado + hueco transparente + degradado), así que no pueden
+aparecer por separado, y se repintan en cuanto la tarjeta se reafirma. Todos los
+fondos (menos **Fijo**) son bucles cerrados: el último fotograma empalma con el
+primero sin saltos.
+
+El bucle reparte los fotogramas según la velocidad: a velocidad baja genera
+**más fotogramas** (hasta 120) y alarga el turno para que **siempre avance un
+fotograma por turno**. Antes, a poca velocidad se repetían fotogramas con esperas
+desiguales y el movimiento se veía a tirones; ahora el paso es uniforme y el
+ritmo sigue al sonido sin perder suavidad.
+
+El título y el artista van **alineados a la izquierda**; si no caben en el ancho
+disponible, el carrusel va enseñando **un solo trozo** del texto con puntos
+suspensivos en el borde por el que corta (nunca hay dos copias del texto
+superpuestas), se detiene un momento al final y vuelve a empezar. La
+carátula se recorta en cuadrado desde el centro, así que nunca sale cortada. La
+línea de progreso de abajo usa los **colores del álbum**.
+
+## Galería de efectos
+
+Los **54 efectos** (28 escenas de formas y 26 degradados en movimiento) se eligen
+desde **Configuración → Reproductor**:
+
+- **Galería…** abre una ventana con una tarjeta por efecto y **vista previa
+  real** del patrón, agrupadas por familia (*Partículas*, *Formas*, *Ondas*,
+  *Brillos*, *Suaves*, *Pulsos*, *Clásicas*), con **buscador por nombre** y el
+  efecto actual marcado en el color de acento. Al pulsar una tarjeta **se
+  aplica al momento** al monitor que estés editando y la ventana sigue abierta
+  para probar otros.
+- El desplegable **Patrón** hace lo mismo sin abrir la galería (y el botón
+  **Aplicar** guarda).
+- Clic derecho sobre la barra → *Galería de efectos…* sigue disponible como
+  atajo, pero el reproductor no lleva botón: los ajustes viven en
+  Configuración.
+
+Las miniaturas se dibujan en segundo plano: la ventana abre al instante y las
+tarjetas se van rellenando solas.
+
+La barra y la PiP **no aparecen en la barra de tareas ni en Alt+Tab**: son
+ventanas de herramienta (`-toolwindow`), así que Zero vive solo en la **bandeja
+del sistema** y sus ventanas se sienten parte del escritorio. Lo mismo pasa con
+la tarjeta del volumen, la galería de efectos, el cuadro de voz y los selectores
+de canción y canales.
+
+La barra también tiene su **botón de altavoz** (icono de Windows que cambia
+según el nivel: mudo, bajo, medio, alto): al pulsarlo sale una **tarjeta
+redondeada compacta** justo encima, con el altavoz en el color de acento, el
+raíl con la parte llena del color del álbum, el pomo claro y el porcentaje; se
+cierra al salir del deslizador y mueve el volumen real de YouTube Music, igual
+que el de la PiP.
+
+Todos los símbolos de la barra y de la PiP salen del **mismo juego de iconos**
+y hay **tres combos** para elegir en **Configuración → Reproductor → Símbolos**
+(o con clic derecho en la barra → *Símbolos*), cambiando al instante:
+
+- **Fluent (Windows)**: los iconos nativos de Windows 11, trazo fino.
+- **Cyberpunk**: chevrones y bloques gruesos en **cian de neón**, corazón de
+  diamante y el volumen como **medidor de barras** (`▮▮▯`), muy estilo terminal.
+- **Clásico**: el juego de símbolos de siempre (triángulos rellenos, corazón,
+  altavoz con ondas).
+
+En los tres van: anterior, reproducir/pausar, siguiente, aleatorio, me gusta
+(corazón relleno cuando está dado), copiar enlace, volumen, galería de efectos y
+abrir la PiP.
+
+La **PiP** toma también los colores del álbum, se pinta sobre una copia
+difuminada de lo que hay detrás (**cristal esmerilado**) y tiene su propio
+**ajustador de volumen vertical**: se abre al pulsar el altavoz y mueve el
+volumen real de YouTube Music. Todo eso se rehace al cambiar de canción.
+
+La sensibilidad del sonido se ajusta en **Configuración → Reproductor**
+(0,2–3,0): cuánto aceleran los patrones y cuánto respira la tarjeta con el
+volumen.
+
+Consumo medido con Zero completo en un monitor de 100 Hz y 12 núcleos, como
+porcentaje de **un** núcleo: el resto de Zero (escucha del micrófono, presencia
+de Discord, sondeo del navegador) ya ronda el 8 %, así que **Fijo** se queda en
+~8 % y **30 fps** en ~9 %; **60 fps** sube a ~11 % y a la frecuencia del
+monitor (el valor por defecto) ronda el 13 %. Con **dos** barras (un monitor
+cada una) animando a la frecuencia del monitor el total ronda **~12–13 %** y la
+RAM ~170 MB. El fondo se genera solo al cambiar de canción; mientras la barra
+está oculta (otra app a pantalla completa) la animación se detiene del todo.
+
+El bucle se calcula para que **nunca repita fotograma** —un fotograma por turno,
+o dos como mucho cuando la música acelera— porque repetir fotogramas es justo lo
+que se ve a tirones. Con la velocidad por defecto (0,5×) eso da unos **55 fps**
+en un monitor de 100 Hz, también sin música: la fluidez no depende de que haya
+canción. Si quieres menos consumo, baja **Animación** a 30 fps en
+Configuración → Reproductor.
+
+Tres recortes de gasto que se notan con varias barras abiertas: como los bordes
+del fotograma son siempre el degradado limpio, **los fundidos laterales se
+pintan una sola vez** por canción en vez de en cada fotograma; de cada fotograma
+solo se guardan **las dos columnas de los extremos** (lo único que usan los
+fundidos), lo que ahorra ~30 MB y bastante CPU por barra; y las barras de los
+distintos monitores **comparten una sola consulta** al navegador por ciclo en
+lugar de preguntar cada una por su cuenta.
+
 Si la ventana desaparece sola al pedir música, revisa **RTSS / MSI Afterburner**:
 su hook `RTSSHooks64.dll` se inyecta en `msedgewebview2.exe` y hace crashear
 WebView2 (violación de acceso `0xc0000005`). Agrega `msedgewebview2.exe` a RTSS
@@ -857,6 +1001,27 @@ Después, di «Discord» y elige el canal. Zero envía la orden al cliente de
 escritorio sin navegar a Discord y verifica el canal conectado. Si ya estás
 en otra llamada, sal de ella antes de pedir el otro canal.
 
+**Cualquier servidor.** Abre **Menú → Canales de voz de Discord…** o di «Canales
+de Discord» / «Elige un canal de voz». Zero pide a Discord la lista de servidores
+y canales de voz de tu cuenta vinculada y muestra un panel numerado, igual que
+el de canciones: elige con clic o di «opción uno», «opción dos»…; «Siguiente» pasa
+de página y «Cerrar» quita el panel. Al elegir, Zero entra por RPC con el ID del
+canal, sin navegar por la interfaz ni depender de puntos TAS. Funciona con
+cualquier servidor donde estés, aunque repita nombres como «Juegos»: cada fila
+muestra también el servidor.
+
+**Escuchando Zero.** Con el mismo vínculo, activa **Configuración → General →
+Mostrar en Discord lo que suena en el navegador de Zero**. Mientras Zero esté
+abierto publica una tarjeta de presencia con la canción que reproduce **su propio
+navegador**: título, artista, barra de progreso, la carátula y el título como
+enlace a la canción. No consulta la sesión multimedia de Windows ni el audio de
+Opera, Spotify u otros programas: si el vídeo suena fuera del navegador de Zero,
+no se publica. La carátula y el enlace salen del propio reproductor de YouTube
+Music; si no, se busca la carátula por artista y título en catálogos abiertos
+(iTunes y Deezer), porque Discord solo admite imágenes con URL pública. Si no
+aparece, la tarjeta se muestra solo con texto. Desactiva la casilla para quitarla;
+al cerrar Zero la tarjeta también desaparece.
+
 Di «Sal de la llamada» para colgar. Zero usa el vínculo RPC y, si la
 autorización ya no es válida o no hay vínculo, pulsa **Desconectar** en el
 panel de voz de Discord y confirma que el panel desaparece. Si Discord rechaza
@@ -867,6 +1032,8 @@ La rutina visual funciona también sin vincular Discord. Zero abre Discord de
 escritorio si hace falta, trae su ventana al frente y ejecuta el TAS si están
 guardados los puntos del servidor y del canal. La búsqueda visual sirve como
 respaldo y verifica el canal y el servidor visibles antes de hacer clic.
+Los puntos TAS solo son necesarios para Los Papus cuando no hay vínculo RPC; la
+lista de canales de cualquier servidor no usa puntos ni clics en la interfaz.
 Si Windows mantiene otra ventana en primer plano, Zero avisa y espera hasta
 12 segundos. Cambia a Discord con Alt+Tab y Zero continúa la misma orden.
 
@@ -880,7 +1047,8 @@ graba sobre la orden seleccionada.
 
 El modo acústico usa las frases que has entrenado. Puedes activar Moonshine como
 respaldo desde la misma pestaña. Para contestar por voz a «¿Juegos o Hablar?»,
-entrena ambos canales como perfiles. El aviso de voz deja pasar el ratón; responde con la frase entrenada.
+entrena ambos canales como perfiles; si no lo haces, Zero transcribe la respuesta
+y la compara solo con las dos opciones de la pregunta. El aviso de voz deja pasar el ratón; responde con la frase entrenada.
 
 Órdenes predefinidas de voz, después de «Hola Zero» u «Oye Zero»:
 

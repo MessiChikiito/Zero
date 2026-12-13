@@ -20,7 +20,14 @@ class WindowsMediaTests(unittest.TestCase):
             self.assertEqual(now_playing(), MediaPlayback("Multimedia", "Windows no tiene una sesión multimedia activa."))
             run.return_value.stdout = json.dumps(metadata)
             self.assertEqual(now_playing(), MediaPlayback("Pista", "Artista · Álbum · En pausa",
-                                                         source=metadata["source"]))
+                                                         source=metadata["source"], playback="Paused",
+                                                         artist="Artista", album="Álbum"))
+            metadata.update(playback="Playing", position=12.5, duration=200)
+            run.return_value.stdout = json.dumps(metadata)
+            self.assertEqual(now_playing(), MediaPlayback("Pista", "Artista · Álbum",
+                                                         source=metadata["source"], playback="Playing",
+                                                         position=12.5, duration=200,
+                                                         artist="Artista", album="Álbum"))
 
     @unittest.skipUnless(os.name == "nt", "Medidor de Windows")
     def test_paused_session_ignores_output_level(self):

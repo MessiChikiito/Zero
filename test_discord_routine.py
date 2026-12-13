@@ -2,7 +2,10 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from core.discord_routine import _channel_position, _sidebar_position, join_discord_voice
+from core.discord_routine import (
+    _channel_position, _sidebar_position, join_discord_channel, join_discord_voice,
+)
+from core.discord_rpc import VoiceDestination
 from core.fast_actions import match_fast_action
 from core.voice_intent import DISCORD_CALL, DISCORD_QUESTION, discord_channel_answer
 from core.wake_word import spoken_command
@@ -113,6 +116,26 @@ class DiscordRoutineTests(unittest.TestCase):
         self.assertIsNone(discord_channel_answer("quiero hablar de juegos"))
         self.assertIsNone(discord_channel_answer("juegos o hablar"))
         self.assertEqual(join_discord_voice(None), (DISCORD_QUESTION, "blocked"))
+
+    def test_picker_join_uses_the_linked_channel_and_reports_missing_link(self):
+        from core import discord_routine
+
+        destination = VoiceDestination("1", "Taller", "2", "Cocina")
+        with (
+            mock.patch.object(discord_routine, "join_linked_channel",
+                              return_value=("Discord confirmó la conexión a «Cocina» de Taller.", "verified")),
+            mock.patch.object(discord_routine.autonomy, "stopped", return_value=False),
+            mock.patch.object(discord_routine.autonomy, "audit"),
+        ):
+            self.assertEqual(join_discord_channel(destination),
+                             ("Discord confirmó la conexión a «Cocina» de Taller.", "verified"))
+        with (
+            mock.patch.object(discord_routine, "join_linked_channel", return_value=None),
+            mock.patch.object(discord_routine.autonomy, "stopped", return_value=False),
+        ):
+            message, status = join_discord_channel(destination)
+        self.assertEqual(status, "not_linked")
+        self.assertIn("Vincula Discord", message)
 
     def test_opens_discord_and_focuses_it_before_replaying_without_prompt(self):
         from core import discord_routine as routine

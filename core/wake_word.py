@@ -133,12 +133,15 @@ def default_aliases(command: str) -> tuple[str, ...]:
 def editable_commands() -> tuple[str, ...]:
     from core.voice_intent import (
         DISCORD_CALL_CONTROLS, DISCORD_STOP_SHARE_PHRASES, OPEN_DISCORD_SHARE, OPERA_TRACK_ACTIONS,
-        AI_EXPLAIN_WINDOW, AI_MODE_OFF, AI_MODE_ON, AUDIO_OUTPUT_COMMANDS, MUSIC_MORE, NOW_PLAYING, OPEN_ZERO_LOG,
-        TOGGLE_PRESENCE, TARGETS, WINDOWS_DEVICE_COMMANDS,
+        AI_EXPLAIN_WINDOW, AI_MODE_OFF, AI_MODE_ON, AUDIO_OUTPUT_COMMANDS, DISCORD_CHANNEL_PICKER,
+        MUSIC_MORE, NOW_PLAYING, OPEN_ZERO_LOG, TOGGLE_PRESENCE, TARGETS, WINDOWS_DEVICE_COMMANDS,
     )
 
     commands = set(_COMMAND_VARIANTS.values()) | set(_CATALOG_VARIANTS.values())
-    commands |= set(FOLLOWUP_CHOICES) | {"que hora es", "que dia es hoy", "llamada disco", OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS}
+    commands |= set(FOLLOWUP_CHOICES) | {
+        "que hora es", "que dia es hoy", "llamada disco", DISCORD_CHANNEL_PICKER,
+        OPEN_ZERO_CHAT, OPEN_ZERO_SETTINGS,
+    }
     commands.update({OPEN_DISCORD_SHARE, CLOSE_POPUP, PLAY_EXPLOSION, PLAY_OPERA_MUSIC, OPEN_ZERO_LOG})
     commands.add(DISCORD_MUSIC_PROMPT)
     commands.update(OPERA_TRACK_ACTIONS)
@@ -233,6 +236,13 @@ def confirms_wake(text: str, comparison=None) -> bool:
 def voice_trace_line(stage: str, text: str, decision: str) -> str:
     excerpt = json.dumps(" ".join(text.split())[:120], ensure_ascii=False)
     return f"Voz [{stage}] Moonshine={excerpt} | {decision}"
+
+
+def _followup_choices(prompt):
+    """Opciones acústicas de la pregunta pendiente: nunca el catálogo completo."""
+    if prompt not in FOLLOWUP_CHOICES:
+        return None
+    return tuple(dict.fromkeys(FOLLOWUP_CHOICES[prompt][1].values())) + (CLOSE_POPUP,)
 
 
 def _acoustic_followup(prompt, command):
@@ -334,6 +344,8 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
             return answer or SHUTDOWN_CANCEL
         if prompt == DISCORD_MUSIC_PROMPT:
             return dictate_discord_title(clip, rate) if clip else None
+        if choices is None:
+            choices = _followup_choices(prompt)
         command = None
         if clip:
             def log_push_rejection(reason):
@@ -549,6 +561,11 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                                         on_command(command)
                                 continue
                             command = recognize_push_command(clip, rate, pending_prompt)
+                            if command is None and pending_prompt in FOLLOWUP_CHOICES and clip:
+                                heard = transcribe_clip(clip, rate)
+                                command = followup_answer(pending_prompt, heard)
+                                trace("respuesta", heard,
+                                      f"aceptada: {command}" if command else "descartada")
                             if command is None and pending_prompt is None and clip:
                                 tail = voice_acoustic.discord_music_prefix(clip, rate)
                                 if tail:
@@ -647,11 +664,12 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
 
                     settings = read_settings()
                     acoustic_only = settings.get("acoustic_only", True)
+                    followup_choices = _followup_choices(pending_prompt)
                     acoustic_command = None
                     if active and not diagnostic:
                         acoustic_command = voice_acoustic.recognize_command(
                             clip, rate, on_rejection=log_rejection if trace_enabled() else None,
-                            allow_close_tail=True,
+                            allow_close_tail=True, choices=followup_choices,
                         )
                         if acoustic_command is None and pending_prompt is None:
                             tail = voice_acoustic.discord_music_prefix(clip, rate)
@@ -731,8 +749,9 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                     dictate_title = music_titles and pending_prompt is None
                     dictate_ai = ai_active is not None and pending_prompt is None
                     ai_enabled = dictate_ai and ai_active()
+                    followup_text = pending_prompt is not None and acoustic_command is None
                     heard = ""
-                    if not acoustic_command and (not acoustic_only or dictate_title or dictate_ai):
+                    if not acoustic_command and (not acoustic_only or dictate_title or dictate_ai or followup_text):
                         heard = transcribe_clip(clip, rate)
                     if acoustic_command:
                         confirmed = (confirm_music_or_ai(clip, rate)
@@ -777,7 +796,7 @@ def listen_for_wake_word(on_wake, on_command, log, session=None, on_level=None, 
                                 command = spoken
                         elif title:
                             command = PLAY_OPERA_TRACK + title
-                        elif acoustic_only:
+                        elif acoustic_only and pending_prompt is None:
                             continue
                         else:
                             command = spoken

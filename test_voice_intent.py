@@ -340,7 +340,7 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual([call.args[1] for call in asr.call_args_list], [b"unrelated", b"asr failure", b"confirmed"])
 
     def test_spoken_commands_reject_conversation_and_accept_known_variants(self):
-        from core.voice_intent import local_answer
+        from core.voice_intent import DISCORD_CHANNEL_PICKER, local_answer
 
         self.assertEqual(spoken_command("Hola."), "hola")
         self.assertEqual(local_answer("hola"), "¡Hola! ¿En qué te ayudo?")
@@ -349,6 +349,8 @@ class VoiceIntentTests(unittest.TestCase):
         self.assertEqual(spoken_command("Cerrar, cerrar."), "cerrar")
         self.assertEqual(spoken_command("Llamada disco."), "abre discord y conectate a la llamada")
         self.assertEqual(spoken_command("Llamada de Discovery."), "abre discord y conectate a la llamada")
+        self.assertEqual(spoken_command("Canales de Discord."), DISCORD_CHANNEL_PICKER)
+        self.assertEqual(spoken_command("Elije un canal de voz."), DISCORD_CHANNEL_PICKER)
         self.assertIsNone(spoken_command("Abre Discovery."))
         self.assertIsNone(spoken_command("La sierra está apagada."))
         self.assertIsNone(spoken_command("Abre la ventana de mi casa"))

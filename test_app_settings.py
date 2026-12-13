@@ -67,6 +67,49 @@ class AppSettingsTests(unittest.TestCase):
         self.assertEqual(app_settings.ui_scale(), 100)
         self.assertEqual(app_settings.chat_font_scale(), 100)
 
+    def test_mini_player_opacity_stays_within_its_range(self):
+        self.assertEqual(app_settings.mini_player_opacity(), 62)
+        app_settings.save_settings({"mini_player_opacity": 60})
+        self.assertEqual(app_settings.mini_player_opacity(), 60)
+        app_settings.save_settings({"mini_player_opacity": 5})
+        self.assertEqual(app_settings.mini_player_opacity(), 62)
+        self.path.write_text(json.dumps({"mini_player_opacity": "alto"}), encoding="utf-8")
+        self.assertEqual(app_settings.mini_player_opacity(), 62)
+
+    def test_mini_player_icons_default_and_validation(self):
+        self.assertEqual(app_settings.mini_player_icons(), "fluent")
+        app_settings.save_settings({"mini_player_icons": "cyber"})
+        self.assertEqual(app_settings.mini_player_icons(), "cyber")
+        app_settings.save_settings({"mini_player_icons": "no-existe"})
+        self.assertEqual(app_settings.mini_player_icons(), "cyber")
+        self.assertEqual(tuple(app_settings._MINI_ICON_THEMES),
+                         tuple(__import__("core.mini_player", fromlist=["x"]).ICON_THEME_KEYS))
+
+    def test_mini_player_backdrop_options_are_validated(self):
+        self.assertEqual(app_settings.mini_player_pattern(), "particulas")
+        self.assertEqual(app_settings.mini_player_fps(), 0)
+        self.assertEqual(app_settings.mini_player_speed(), 0.5)
+        self.assertEqual(app_settings.mini_player_width(), 620)
+        self.assertTrue(app_settings.mini_player_reactive())
+        self.assertAlmostEqual(app_settings.mini_player_audio_gain(), 1.0)
+        self.assertIn("cometa", app_settings._MINI_PATTERNS)
+        app_settings.save_settings({"mini_player_pattern": "onda", "mini_player_fps": 60,
+                                    "mini_player_speed": 2.0, "mini_player_width": 780,
+                                    "mini_player_reactive": False})
+        self.assertEqual(app_settings.mini_player_pattern(), "onda")
+        self.assertEqual(app_settings.mini_player_fps(), 60)
+        self.assertEqual(app_settings.mini_player_speed(), 2.0)
+        self.assertEqual(app_settings.mini_player_width(), 780)
+        self.assertFalse(app_settings.mini_player_reactive())
+        app_settings.save_settings({"mini_player_width": 2000})
+        self.assertEqual(app_settings.mini_player_width(), 620)
+        self.path.write_text(json.dumps({"mini_player_pattern": "fuego", "mini_player_fps": 7,
+                                         "mini_player_speed": 9}),
+                             encoding="utf-8")
+        self.assertEqual(app_settings.mini_player_pattern(), "particulas")
+        self.assertEqual(app_settings.mini_player_fps(), 0)
+        self.assertEqual(app_settings.mini_player_speed(), 3.0)
+
     def test_window_geometry_keeps_only_known_windows_and_valid_rects(self):
         self.assertIsNone(app_settings.window_geometry("settings"))
         app_settings.save_window_geometry("settings", 820, 700, 40, 60)

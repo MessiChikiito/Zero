@@ -115,6 +115,22 @@ DISCORD_CALL_PHRASES = (
 
 DISCORD_CHANNELS = ("juegos", "hablar")
 DISCORD_QUESTION = "¿Juegos o Hablar?"
+DISCORD_CHANNEL_PICKER = "canales de discord"
+DISCORD_CHANNEL_PICKER_PHRASES = frozenset({
+    DISCORD_CHANNEL_PICKER,
+    "canal de discord",
+    "canales de voz",
+    "canales de voz de discord",
+    "elige un canal de voz",
+    "elije un canal de voz",
+    "elegir canal de voz",
+    "elige canal de discord",
+    "unirme a un canal de voz",
+    "entrar a un canal de voz",
+    "meterme a un canal de voz",
+    "muestrame los canales de voz",
+    "abre los canales de voz",
+})
 WINDOWS_SHUTDOWN = "apagar la pc"
 SHUTDOWN_CONFIRM = "confirmar apagado"
 SHUTDOWN_CANCEL = "cancelar apagado"
@@ -597,6 +613,8 @@ def resolve_command(text: str, *, exact_only: bool = False) -> Optional[str]:
         return PANEL_COMMANDS[plain]
     if plain in CLOSE_PHRASES:
         return CLOSE_POPUP
+    if plain in DISCORD_CHANNEL_PICKER_PHRASES:
+        return DISCORD_CHANNEL_PICKER
     if plain in QUESTION_COMMANDS:
         return QUESTION_COMMANDS[plain]
     if plain in FOLLOWUP_CHOICES:

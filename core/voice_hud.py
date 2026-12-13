@@ -11,6 +11,7 @@ from itertools import islice
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from core.hud_settings import DISPLAY_PREFIX, PANEL_HEIGHT, PANEL_WIDTH, panel_height
+from core.ui_layout import mark_tool_window
 from core.ui_theme import hud_color
 
 
@@ -490,6 +491,7 @@ class VoiceEdges:
             window.withdraw()
             window.overrideredirect(True)
             window.attributes("-topmost", True)
+            mark_tool_window(window)
             window.attributes("-alpha", 0.0)
             canvas = tk.Canvas(window, bg=TRANSPARENT, bd=0, highlightthickness=0)
             canvas.pack(fill="both", expand=True)

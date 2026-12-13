@@ -40,7 +40,8 @@ from core import crash_log
 from core.hud_settings import PANEL_HEIGHT, PANEL_WIDTH, panel_position
 from core.scroll_frame import ScrollablePage
 from core.ui_layout import (
-    Debouncer, apply_tk_scaling, enable_dpi_awareness, fit, place, scale, ui_factor, work_area,
+    Debouncer, apply_tk_scaling, enable_dpi_awareness, fit, mark_tool_window, place, scale,
+    ui_factor, work_area,
 )
 from core.window_state import follow_dpi, remember, restore
 from core.ui_theme import (
@@ -58,6 +59,8 @@ from core.window_motion import animate_frames, chat_window_painter, display_refr
 BASE_DIR = Path(__file__).resolve().parent
 BASE_URL = os.getenv("ZERO_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 SESSION_ID = os.getenv("ZERO_SESSION_ID", "overlay")
+# Ancho con el que se diseñó el chat: por debajo, la letra se reduce en proporción.
+CHAT_BASE_WIDTH = 492
 LOGS_DIR = BASE_DIR / "logs"
 
 PLACEHOLDER = "Pregúntame o pídeme una acción…"
@@ -232,6 +235,7 @@ def show_menu_dropdown(anchor, menu, *, selected=None):
     popup.title("Zero · Opciones")
     popup.overrideredirect(True)
     popup.attributes("-topmost", True)
+    mark_tool_window(popup)
     apply_panel_opacity(popup)
     body = tk.Frame(popup, bg=PANEL, padx=4, pady=4)
     body.pack(fill="both", expand=True)
@@ -293,6 +297,81 @@ def motion_enabled():
 
 # Los perfiles por app pueden silenciar los avisos de Zero mientras esa app está activa.
 QUIET = {"on": False}
+
+_PATTERN_TITLES = {
+    "particulas": "Partículas", "burbujas": "Burbujas", "estrellas": "Estrellas",
+    "constelacion": "Constelación", "meteoros": "Meteoros", "orbitas": "Órbitas",
+    "confeti": "Confeti", "bokeh": "Bokeh", "malla": "Malla", "tunel_luz": "Túnel de luz",
+    "anillos": "Anillos", "olas_2d": "Olas 2D", "cuadros": "Cuadros",
+    "torbellino": "Torbellino", "lluvia": "Lluvia", "ondas_sonoras": "Ondas sonoras",
+    "rejilla": "Rejilla", "chispas_viajeras": "Chispas viajeras", "petalos": "Pétalos",
+    "hexagonos": "Hexágonos", "plasma": "Plasma", "destellos": "Destellos",
+    "cintas": "Cintas", "rayos": "Rayos", "cubos": "Cubos", "espectro": "Espectro",
+    "tunel_cuadros": "Túnel de cuadros", "nodos": "Nodos",
+    "aurora": "Aurora", "onda": "Onda", "barrido": "Barrido", "pulso": "Pulso",
+    "diagonal": "Diagonal", "latido": "Latido", "marea": "Marea", "cometa": "Cometa",
+    "destello": "Destello", "espiral": "Espiral", "rebote": "Rebote", "olas": "Olas",
+    "chispas": "Chispas", "neon": "Neón", "cortina": "Cortina", "tunel": "Túnel",
+    "vapor": "Vapor", "pendulo": "Péndulo", "cascada": "Cascada", "giro": "Giro",
+    "eco": "Eco", "velo": "Velo", "parpadeo": "Parpadeo", "serpiente": "Serpiente",
+    "orbita": "Órbita", "fijo": "Fijo",
+}
+_PATTERN_KEYS = tuple(_PATTERN_TITLES)
+_PATTERN_KEYS_BY_TITLE = {title: key for key, title in _PATTERN_TITLES.items()}
+_ICON_THEME_TITLES = {"fluent": "Fluent (Windows)", "cyber": "Cyberpunk",
+                      "clasico": "Clásico"}
+_ICON_THEME_KEYS = tuple(_ICON_THEME_TITLES)
+_ICON_THEME_BY_TITLE = {title: key for key, title in _ICON_THEME_TITLES.items()}
+
+
+def raise_then_normal(window, *, delay=600):
+    """Trae la ventana al frente al abrirse y suelta el «siempre encima».
+
+    Si se queda topmost, tapa el resto de programas y estorba para trabajar.
+    """
+    try:
+        window.attributes("-topmost", True)
+        window.lift()
+    except tk.TclError:
+        return
+
+    def release():
+        try:
+            window.attributes("-topmost", False)
+            window.lift()
+        except tk.TclError:
+            pass
+
+    def cancel(job):
+        try:
+            window.after_cancel(job)
+        except tk.TclError:
+            pass
+
+    try:
+        job = window.after(delay, release)
+    except tk.TclError:
+        return
+    # Si la ventana se cierra antes, no se deja un temporizador suelto.
+    try:
+        window.bind("<Destroy>", lambda _event, pending=job: cancel(pending), add="+")
+    except tk.TclError:
+        pass
+_FPS_TITLES = {0: "Monitor", 60: "60 fps", 30: "30 fps"}
+_FPS_KEYS = tuple(_FPS_TITLES)
+_FPS_KEYS_BY_TITLE = {title: key for key, title in _FPS_TITLES.items()}
+PREVIEW_WIDTH, PREVIEW_HEIGHT = 430, 52
+PREVIEW_MS = 55
+PREVIEW_COUNT = 60
+_PREVIEW_PALETTE = [(150, 60, 90), (40, 110, 170), (220, 160, 60)]
+
+
+def _player_hint(fps):
+    if fps == 0:
+        return "A la frecuencia del monitor (≈10 % de un núcleo en un equipo a 100 Hz)."
+    if fps == 60:
+        return "60 fps: movimiento fluido y unos 6–7 % de un núcleo."
+    return "30 fps: suficiente para un degradado lento y unos 4 % de un núcleo."
 
 
 def sound(event: str) -> None:
@@ -394,6 +473,7 @@ class VoicePopup:
         self.window.title("Zero · Voz")
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
+        mark_tool_window(self.window)
         self.window.attributes("-alpha", 0.0)
         self._pulse_job = None
         self._explosion = None
@@ -837,7 +917,7 @@ class LogViewer:
         restore(self.window, "logs", 900, 600, anchor="center", min_width=520, min_height=360)
         remember(self.window, "logs")
         follow_dpi(self.window)
-        self.window.attributes("-topmost", True)
+        raise_then_normal(self.window)
         self._refresh_job = None
         self._source = tk.StringVar(value=initial)
 
@@ -1095,7 +1175,8 @@ class SettingsWindow:
     """Registro de actividad y frases de voz, en una sola ventana."""
 
     def __init__(self, root, open_tas=None, on_visual=None, open_calibration=None, on_opacity=None, *,
-                 on_push_to_talk=None, on_restart=None, on_handsfree=None):
+                 on_push_to_talk=None, on_restart=None, on_handsfree=None, on_discord_presence=None,
+                 on_mini_player=None, on_mini_monitors=None, open_channels=None):
         from tkinter import ttk
 
         from core.app_settings import activity_log_enabled
@@ -1111,9 +1192,15 @@ class SettingsWindow:
         self.window.title("Zero · Configuración")
         self.window.configure(bg=BG)
         apply_tk_icon(self.window)
-        self.window.attributes("-topmost", True)
-        restore(self.window, "settings", 800, 760, anchor="top-left", margin=40,
-                min_width=690, min_height=520)
+        # Se trae al frente al abrir, pero no se queda «siempre encima»: molesta
+        # para trabajar con otras ventanas.
+        raise_then_normal(self.window)
+        width, height = restore(self.window, "settings", 980, 860, anchor="top-left", margin=30,
+                                min_width=820, min_height=600)
+        if width < 900 or height < 720:
+            # Ventanas guardadas por versiones anteriores se abren ya grandes.
+            self.window.update_idletasks()
+            self.window.geometry(f"980x860+{self.window.winfo_x()}+{self.window.winfo_y()}")
         remember(self.window, "settings")
         follow_dpi(self.window)
         self._viewer = None
@@ -1124,8 +1211,14 @@ class SettingsWindow:
         self._on_restart = on_restart
         self._open_tas = open_tas
         self._open_calibration = open_calibration
+        self._open_channels = open_channels
         self._on_push_to_talk = on_push_to_talk
         self._on_handsfree = on_handsfree
+        self._on_discord_presence = on_discord_presence
+        self._on_mini_player = on_mini_player
+        self._on_mini_monitors = on_mini_monitors
+        self._edit_monitor = 0
+        self._monitor_boxes = {}
         self._tab_pages = {}
         self._tab_order = []
         self._tab_built = set()
@@ -1142,6 +1235,7 @@ class SettingsWindow:
         self._add_tab("appearance", "Panel de voz")
         self._add_tab("colors", "Colores")
         self._add_tab("general", "General")
+        self._add_tab("player", "Reproductor")
         self._add_tab("data", "Datos")
         self._add_tab("calibration", "Calibración de voz")
         self._add_tab("windows", "Ventanas")
@@ -1178,10 +1272,12 @@ class SettingsWindow:
     def _on_destroyed(self, event):
         if event.widget is self.window:
             self._cancel_prebuild_job()
+            self._stop_preview()
 
     def close(self):
         """Cierra la ventana cancelando el trabajo pendiente de preconstrucción."""
         self._cancel_prebuild_job()
+        self._stop_preview()
         try:
             if self.window.winfo_exists():
                 self.window.destroy()
@@ -1230,6 +1326,8 @@ class SettingsWindow:
                 self._build_voice_tab(page.content)
             elif key == "general":
                 self._build_general_tab(page.content)
+            elif key == "player":
+                self._build_player_tab(page.content)
             elif key == "data":
                 self._build_data_tab(page.content)
             elif key == "calibration":
@@ -1245,10 +1343,60 @@ class SettingsWindow:
             for item in pages:
                 style_widgets(item)
                 item.set_content_visible(True)
+        for item in pages:
+            self._make_responsive(item)
         if "appearance" in pages:
             fit_preview = getattr(self, "_fit_preview", None)
             if fit_preview is not None:
                 fit_preview()
+
+    def _make_responsive(self, page):
+        """Reajusta el ancho de los textos cuando cambia el tamaño de la ventana."""
+        container = page.content
+        if getattr(page, "_zero_responsive", False):
+            return
+        page._zero_responsive = True
+
+        def columns_of(widget):
+            """2 si el texto vive en una de las dos columnas del reproductor."""
+            columns = getattr(self, "_player_columns", None)
+            node = widget
+            while node is not None:
+                if node is columns:
+                    return 2
+                node = getattr(node, "master", None)
+            return 1
+
+        def fit():
+            # El ancho bueno es el del canvas visible; si aún no está mapeado, se
+            # deja para el primer <Configure> de verdad.
+            visible = page.canvas.winfo_width()
+            if visible <= 1:
+                return
+            total = max(300, visible - 24)
+            pending = [container]
+            while pending:
+                widget = pending.pop()
+                pending.extend(widget.winfo_children())
+                if widget.winfo_class() not in {"TLabel", "Label"}:
+                    continue
+                try:
+                    if int(widget.cget("wraplength") or 0) <= 0:
+                        continue
+                    divisor = columns_of(widget)
+                    width = total if divisor == 1 else max(160, total // 2 - 24)
+                    widget.configure(wraplength=width)
+                except (tk.TclError, ValueError):
+                    continue
+
+        debouncer = Debouncer(container, 120, fit)
+        page.canvas.bind("<Configure>", lambda _event: debouncer.schedule(), add="+")
+        container.bind(
+            "<Configure>",
+            lambda event: debouncer.schedule() if event.widget is container else None,
+            add="+",
+        )
+        fit()
 
     def _prebuild_visual_tabs(self):
         """Prepara Panel de voz y Colores tras abrir la ventana, sin bloquear el clic."""
@@ -1324,102 +1472,527 @@ class SettingsWindow:
         entry.bind("<Return>", lambda _event: self._probe())
         ttk.Button(tester, text="Probar frase", command=self._probe).pack(side="left", padx=(6, 0))
 
+    def _section(self, panel, title, hint=None, *, first=False, wrap=None):
+        """Bloque de ajustes con el mismo formato en todas las pestañas."""
+        from tkinter import ttk
+
+        if not first:
+            ttk.Separator(panel).pack(fill="x", pady=(2, 12))
+        ttk.Label(panel, text=title, font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        if hint:
+            label = ttk.Label(panel, text=hint, wraplength=475, justify="left")
+            label.pack(anchor="w", pady=(2, 0))
+            if wrap is not None:
+                wrap.append(label)
+        body = ttk.Frame(panel)
+        body.pack(fill="x", anchor="w", pady=(8, 14))
+        return body
+
     def _build_general_tab(self, panel):
         from tkinter import ttk
 
-        from core.app_settings import activity_log_enabled, chat_history_enabled
+        from core.app_settings import activity_log_enabled, discord_presence
         from core.voice_settings import read_settings
 
-        ttk.Label(panel, text="Registro", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        body = self._section(panel, "Registro",
+                             "Guarda la actividad, las llamadas al modelo y lo que entiende la voz.",
+                             first=True)
         self.log_enabled = tk.BooleanVar(value=activity_log_enabled())
         ttk.Checkbutton(
-            panel, text="Guardar registro de actividad y de llamadas al modelo",
+            body, text="Guardar registro de actividad y de llamadas al modelo",
             variable=self.log_enabled, command=self._toggle_log,
-        ).pack(anchor="w", pady=(7, 0))
+        ).pack(anchor="w")
         self.trace = tk.BooleanVar(value=read_settings()["trace"] is not False)
         ttk.Checkbutton(
-            panel, text="Registrar transcripciones y decisiones de voz",
+            body, text="Registrar transcripciones y decisiones de voz",
             variable=self.trace, command=self._toggle_trace,
-        ).pack(anchor="w", pady=4)
-        ttk.Button(panel, text="Ver registros…", command=self._open_logs).pack(anchor="w", pady=(1, 12))
-        ttk.Separator(panel).pack(fill="x", pady=(4, 12))
-        ttk.Label(panel, text="Inicio con Windows", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ).pack(anchor="w", pady=(4, 0))
+        ttk.Button(body, text="Ver registros…", command=self._open_logs).pack(anchor="w", pady=(8, 0))
+
+        body = self._section(panel, "Inicio con Windows",
+                             "Arranca en segundo plano y queda en el área de notificación.")
         self.autostart = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            panel, text="Iniciar Zero al entrar en Windows (en segundo plano)",
+            body, text="Iniciar Zero al entrar en Windows (en segundo plano)",
             variable=self.autostart, command=self._toggle_autostart,
-        ).pack(anchor="w", pady=(6, 0))
+        ).pack(anchor="w")
         self.autostart_hint = tk.StringVar(value="Se comprueba al abrir esta pestaña.")
-        ttk.Label(panel, textvariable=self.autostart_hint, wraplength=475, justify="left").pack(
+        ttk.Label(body, textvariable=self.autostart_hint, wraplength=475, justify="left").pack(
             anchor="w", pady=(4, 0),
         )
-        ttk.Separator(panel).pack(fill="x", pady=(4, 12))
-        ttk.Label(panel, text="Discord en segundo plano", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.discord_link = ttk.Button(panel, text="Vincular Discord…", command=self._link_discord)
-        self.discord_link.pack(anchor="w", pady=(7, 0))
 
-        ttk.Separator(panel).pack(fill="x", pady=(12, 12))
-        ttk.Label(panel, text="Actualizaciones", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        body = self._section(panel, "Discord",
+                             "Publica en tu perfil solo lo que suena en el navegador de Zero; nunca el audio de otros programas.")
+        self.discord_link = ttk.Button(body, text="Vincular Discord…", command=self._link_discord)
+        self.discord_link.pack(anchor="w")
+        self.channels_button = ttk.Button(body, text="Canales de voz…", command=self._open_channels)
+        self.channels_button.pack(anchor="w", pady=(6, 0))
+        if self._open_channels is None:
+            self.channels_button.state(["disabled"])
+        self.discord_presence = tk.BooleanVar(value=discord_presence())
+        ttk.Checkbutton(
+            body, text="Mostrar en Discord lo que suena en el navegador de Zero",
+            variable=self.discord_presence, command=self._toggle_discord_presence,
+        ).pack(anchor="w", pady=(8, 0))
+
+        body = self._section(panel, "Actualizaciones",
+                             "Comprueba si hay una versión nueva de Zero.")
         self.update_summary = tk.StringVar(value="Se comprueba al pulsar el botón.")
-        ttk.Label(panel, textvariable=self.update_summary, wraplength=475, justify="left").pack(
-            anchor="w", pady=(4, 0),
-        )
-        updates_row = ttk.Frame(panel)
-        updates_row.pack(anchor="w", pady=(6, 0))
+        ttk.Label(body, textvariable=self.update_summary, wraplength=475, justify="left").pack(anchor="w")
+        updates_row = ttk.Frame(body)
+        updates_row.pack(anchor="w", pady=(8, 0))
         self.update_button = ttk.Button(updates_row, text="Buscar actualización", command=self._check_updates)
         self.update_button.pack(side="left")
         self.update_apply_button = ttk.Button(updates_row, text="Actualizar ahora", state="disabled",
                                               command=self._apply_update)
         self.update_apply_button.pack(side="left", padx=(6, 0))
 
+    def _build_player_tab(self, panel):
+        from tkinter import ttk
+
+        from core.app_settings import mini_player, mini_player_audio_gain, mini_player_fps
+        from core.app_settings import mini_player_monitors, mini_player_opacity
+        from core.app_settings import mini_player_pattern, mini_player_reactive
+        from core.app_settings import mini_player_icons
+        from core.app_settings import mini_player_speed, mini_player_width, save_settings
+        from core.ui_layout import monitor_rects
+
+        columns = ttk.Frame(panel)
+        columns.pack(fill="both", expand=True, anchor="w")
+        left = ttk.Frame(columns)
+        right = ttk.Frame(columns)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 14))
+        right.pack(side="left", fill="both", expand=True)
+        # Las dos columnas se reparten el ancho: los textos se ajustan a cada una.
+        self._player_columns = columns
+
+        body = self._section(left, "Mini reproductor",
+                             "Barra pegada a la barra de tareas y ventana flotante con los controles "
+                             "de YouTube Music.", first=True)
+        self.mini_player = tk.BooleanVar(value=mini_player())
+        ttk.Checkbutton(body, text="Mostrar la barra y la ventana PiP",
+                        variable=self.mini_player, command=self._toggle_mini_player).pack(anchor="w")
+
+        monitors = monitor_rects()
+        self._monitor_titles = [self._monitor_title(index) for index in range(len(monitors))]
+        chosen = mini_player_monitors()
+        self._monitor_boxes = {}
+        ttk.Label(body, text="Monitores (una barra en cada uno)").pack(anchor="w", pady=(10, 2))
+        for index, info in enumerate(monitors):
+            name = self._monitor_title(index) + (" · principal" if info["primary"] else "")
+            box = tk.BooleanVar(value=index in chosen)
+            ttk.Checkbutton(body, text=name, variable=box,
+                            command=self._save_player_monitors).pack(anchor="w")
+            self._monitor_boxes[index] = box
+
+        edit_row = ttk.Frame(body)
+        edit_row.pack(fill="x", anchor="w", pady=(10, 0))
+        ttk.Label(edit_row, text="Editar", width=13).pack(side="left")
+        self.player_monitor = tk.StringVar(value=self._monitor_titles[0])
+        monitor_combo = ttk.Combobox(edit_row, textvariable=self.player_monitor,
+                                     state="readonly", width=18, values=self._monitor_titles)
+        monitor_combo.pack(side="left")
+        monitor_combo.bind("<<ComboboxSelected>>", lambda _event: self._on_monitor_changed())
+        if len(self._monitor_titles) == 1:
+            monitor_combo.configure(state="disabled")
+
+        body = self._section(left, "Fondo",
+                             "Cada monitor puede tener su diseño; se pinta con los colores de la "
+                             "carátula y se genera al cambiar de canción.")
+        pattern_row = ttk.Frame(body)
+        pattern_row.pack(fill="x", anchor="w")
+        ttk.Label(pattern_row, text="Patrón", width=13).pack(side="left")
+        self.player_pattern = tk.StringVar(value=_PATTERN_TITLES[mini_player_pattern(0)])
+        pattern = ttk.Combobox(pattern_row, textvariable=self.player_pattern, state="readonly",
+                               width=16, values=[_PATTERN_TITLES[key] for key in _PATTERN_KEYS])
+        pattern.pack(side="left")
+        pattern.bind("<<ComboboxSelected>>", lambda _event: self._on_pattern_change())
+        ttk.Button(pattern_row, text="Aplicar", command=self._on_pattern_change).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(pattern_row, text="Galería…", command=self._open_pattern_gallery).pack(
+            side="left", padx=(4, 0))
+
+        fps_row = ttk.Frame(body)
+        fps_row.pack(fill="x", anchor="w", pady=(6, 0))
+        ttk.Label(fps_row, text="Animación", width=13).pack(side="left")
+        self.player_fps = tk.StringVar(value=_FPS_TITLES[mini_player_fps()])
+        fps = ttk.Combobox(fps_row, textvariable=self.player_fps, state="readonly", width=16,
+                           values=[_FPS_TITLES[key] for key in _FPS_KEYS])
+        fps.pack(side="left")
+        fps.bind("<<ComboboxSelected>>", lambda _event: self._save_player_backdrop())
+
+        speed_row = ttk.Frame(body)
+        speed_row.pack(fill="x", anchor="w", pady=(6, 0))
+        ttk.Label(speed_row, text="Velocidad", width=13).pack(side="left")
+        self.player_speed = tk.DoubleVar(master=panel, value=mini_player_speed())
+        ttk.Scale(speed_row, from_=0.2, to=3.0, value=self.player_speed.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.player_speed.set(round(float(value), 1))).pack(
+            side="left", fill="x", expand=True,
+        )
+        ttk.Label(speed_row, textvariable=self.player_speed, width=5, anchor="e").pack(side="left")
+        ttk.Label(speed_row, text="x").pack(side="left")
+        ttk.Button(body, text="Guardar velocidad", command=self._save_player_speed).pack(
+            anchor="w", pady=(6, 0))
+
+        preview_row = ttk.Frame(body)
+        preview_row.pack(fill="x", anchor="w", pady=(10, 0))
+        self._preview_caption = tk.StringVar(value="Vista previa")
+        ttk.Label(preview_row, textvariable=self._preview_caption, width=13).pack(
+            side="left", anchor="n")
+        self.preview = tk.Canvas(preview_row, width=PREVIEW_WIDTH, height=PREVIEW_HEIGHT,
+                                 bg=PANEL, highlightthickness=1, bd=0, highlightbackground=BORDER)
+        self.preview.pack(side="left")
+        self._preview_item = self.preview.create_image(0, 0, anchor="nw")
+        self._preview_frames = []
+        self._preview_phase = 0.0
+        self._preview_stamp = None
+        self._preview_job = None
+        self._preview_queue = queue.Queue()
+        self._preview_photo = None
+        self._refresh_preview()
+        self._preview_tick()
+
+        body = self._section(right, "Tamaño",
+                             "Ancho de la barra del monitor que estás editando.", first=True)
+        width_row = ttk.Frame(body)
+        width_row.pack(fill="x", anchor="w")
+        self.player_width = tk.IntVar(master=panel, value=mini_player_width(0))
+        ttk.Scale(width_row, from_=420, to=1100, value=self.player_width.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.player_width.set(int(round(float(value) / 10) * 10))).pack(
+            side="left", fill="x", expand=True,
+        )
+        ttk.Label(width_row, textvariable=self.player_width, width=5, anchor="e").pack(side="left")
+        ttk.Label(width_row, text="px").pack(side="left")
+        ttk.Button(body, text="Guardar ancho", command=self._save_player_width).pack(
+            anchor="w", pady=(8, 0))
+
+        body = self._section(right, "Símbolos",
+                             "Juego de iconos de la barra y de la PiP; se cambia al "
+                             "instante.")
+        icons_row = ttk.Frame(body)
+        icons_row.pack(fill="x", anchor="w")
+        ttk.Label(icons_row, text="Estilo", width=13).pack(side="left")
+        self.player_icons = tk.StringVar(
+            value=_ICON_THEME_TITLES[mini_player_icons()])
+        icons_box = ttk.Combobox(icons_row, textvariable=self.player_icons, state="readonly",
+                                 width=18, values=[_ICON_THEME_TITLES[key]
+                                                  for key in _ICON_THEME_KEYS])
+        icons_box.pack(side="left")
+        icons_box.bind("<<ComboboxSelected>>", lambda _event: self._save_player_icons())
+
+        body = self._section(right, "Sonido",
+                             "El fondo acelera con el volumen y la tarjeta respira con la música.")
+        self.player_reactive = tk.BooleanVar(value=mini_player_reactive())
+        ttk.Checkbutton(body, text="Reaccionar al sonido",
+                        variable=self.player_reactive,
+                        command=self._save_player_reactive).pack(anchor="w")
+
+        gain_row = ttk.Frame(body)
+        gain_row.pack(fill="x", anchor="w", pady=(6, 0))
+        ttk.Label(gain_row, text="Sensibilidad", width=13).pack(side="left")
+        self.player_gain = tk.DoubleVar(master=panel, value=mini_player_audio_gain())
+        ttk.Scale(gain_row, from_=0.2, to=3.0, value=self.player_gain.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.player_gain.set(round(float(value), 1))).pack(
+            side="left", fill="x", expand=True,
+        )
+        ttk.Label(gain_row, textvariable=self.player_gain, width=5, anchor="e").pack(side="left")
+        ttk.Button(body, text="Guardar sensibilidad", command=self._save_player_gain).pack(
+            anchor="w", pady=(6, 0))
+
+        self.player_hint = tk.StringVar(value=_player_hint(mini_player_fps()))
+        ttk.Label(body, textvariable=self.player_hint, wraplength=380, justify="left").pack(
+            anchor="w", pady=(6, 0),
+        )
+
+        body = self._section(right, "Transparencia",
+                             "Cuanto más baja, más se ve la barra de tareas detrás de la tarjeta.")
+        opacity_row = ttk.Frame(body)
+        opacity_row.pack(fill="x", anchor="w")
+        percent = tk.IntVar(master=panel, value=mini_player_opacity())
+        ttk.Scale(opacity_row, from_=40, to=100, value=percent.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: percent.set(round(float(value)))).pack(
+            side="left", fill="x", expand=True,
+        )
+        ttk.Label(opacity_row, textvariable=percent, width=4, anchor="e").pack(side="left")
+        ttk.Label(opacity_row, text="%").pack(side="left")
+
+        def save_opacity():
+            try:
+                save_settings({"mini_player_opacity": percent.get()})
+            except OSError as exc:
+                self.status.set(str(exc))
+                return
+            self.status.set("Transparencia del mini reproductor guardada.")
+
+        ttk.Button(body, text="Guardar transparencia", command=save_opacity).pack(
+            anchor="w", pady=(8, 0))
+
+    def _toggle_mini_player(self):
+        from core.app_settings import save_settings
+
+        wanted = bool(self.mini_player.get())
+        try:
+            save_settings({"mini_player": wanted})
+        except OSError as exc:
+            self.mini_player.set(not wanted)
+            self.status.set(f"No pude guardar: {exc}")
+            return
+        if self._on_mini_player is not None:
+            self._on_mini_player(wanted)
+        self.status.set("Mini reproductor activado." if wanted else "Mini reproductor desactivado.")
+
+    def sync_mini_player(self, value):
+        variable = self.__dict__.get("mini_player")
+        if variable is not None:
+            variable.set(bool(value))
+
+    def _save_player_reactive(self):
+        from core.app_settings import save_settings
+
+        wanted = bool(self.player_reactive.get())
+        try:
+            save_settings({"mini_player_reactive": wanted})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.player_hint.set(_player_hint(_FPS_KEYS_BY_TITLE.get(self.player_fps.get(), 30)))
+        self.status.set("El fondo reaccionará al sonido." if wanted
+                        else "El fondo ya no reacciona al sonido.")
+
+    def _save_player_gain(self):
+        from core.app_settings import save_settings
+
+        try:
+            save_settings({"mini_player_audio_gain": round(float(self.player_gain.get()), 1)})
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Sensibilidad del sonido en {self.player_gain.get():.1f}.")
+
+    def _save_player_backdrop(self):
+        from core.app_settings import save_settings
+
+        pattern = _PATTERN_KEYS_BY_TITLE.get(self.player_pattern.get(), "particulas")
+        fps = _FPS_KEYS_BY_TITLE.get(self.player_fps.get(), 0)
+        try:
+            save_settings({"mini_player_patterns": {str(self._edit_monitor): pattern},
+                           "mini_player_fps": fps})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.player_hint.set(_player_hint(fps))
+        self.status.set(f"Fondo del monitor {self._edit_monitor + 1} guardado.")
+
+    def _on_pattern_change(self):
+        self._save_player_backdrop()
+        self._refresh_preview()
+
+    def _open_pattern_gallery(self):
+        """Galería con vista previa de todos los efectos del monitor que se edita."""
+        from core.app_settings import mini_player_pattern
+        from core.pattern_gallery import PatternGallery
+
+        gallery = getattr(self, "_pattern_gallery", None)
+        if gallery is None or gallery.window is None or not gallery.window.winfo_exists():
+            gallery = self._pattern_gallery = PatternGallery(
+                self.window, current=mini_player_pattern(self._edit_monitor),
+                on_pick=self._pick_gallery_pattern,
+            )
+        gallery.current = mini_player_pattern(self._edit_monitor)
+        gallery.open()
+
+    def _pick_gallery_pattern(self, key):
+        self.player_pattern.set(_PATTERN_TITLES.get(key, self.player_pattern.get()))
+        self._on_pattern_change()
+
+    def _save_player_icons(self):
+        from core.app_settings import save_settings
+
+        theme = _ICON_THEME_BY_TITLE.get(self.player_icons.get(), "fluent")
+        try:
+            save_settings({"mini_player_icons": theme})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Símbolos «{_ICON_THEME_TITLES[theme]}» guardados.")
+
+    def _save_player_width(self):
+        from core.app_settings import save_settings
+
+        try:
+            save_settings({"mini_player_widths": {
+                str(self._edit_monitor): int(self.player_width.get())}})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Ancho del monitor {self._edit_monitor + 1} "
+                        f"en {self.player_width.get()} px.")
+
+    def _monitor_title(self, index):
+        return f"Monitor {index + 1}"
+
+    def _on_monitor_changed(self):
+        from core.app_settings import mini_player_pattern, mini_player_width
+
+        title = self.player_monitor.get()
+        for index in range(len(self._monitor_titles)):
+            if self._monitor_titles[index] == title:
+                self._edit_monitor = index
+                break
+        self.player_pattern.set(_PATTERN_TITLES[mini_player_pattern(self._edit_monitor)])
+        self.player_width.set(mini_player_width(self._edit_monitor))
+        self._refresh_preview()
+
+    def _save_player_monitors(self):
+        from core.app_settings import save_settings
+
+        chosen = sorted(index for index, box in self._monitor_boxes.items() if box.get())
+        if not chosen:
+            self._monitor_boxes[0].set(True)
+            chosen = [0]
+        try:
+            save_settings({"mini_player_monitors": chosen})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        if self._on_mini_monitors is not None:
+            self._on_mini_monitors()
+        names = ", ".join(self._monitor_title(index) for index in chosen)
+        self.status.set(f"Mini reproductor en: {names}.")
+
+    def _save_player_speed(self):
+        from core.app_settings import save_settings
+
+        speed = round(float(self.player_speed.get()), 1)
+        try:
+            save_settings({"mini_player_speed": speed})
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Velocidad del fondo en ×{speed:.1f}.")
+
+    # ------------------------------------------------------- vista previa ---
+    def _preview_speed(self):
+        try:
+            speed = max(0.2, min(3.0, float(self.player_speed.get())))
+        except (tk.TclError, ValueError):
+            speed = 1.0
+        caption = getattr(self, "_preview_caption", None)
+        if caption is not None:
+            texto = f"Vista previa · {speed:g}×"
+            if self.player_reactive.get():
+                texto += " ♪"
+            try:
+                caption.set(texto)
+            except tk.TclError:
+                pass
+        return speed
+
+    def _refresh_preview(self):
+        """Prepara los fotogramas del patrón elegido para la animación de prueba."""
+        from core import album_backdrop
+
+        pattern = _PATTERN_KEYS_BY_TITLE.get(self.player_pattern.get(), "aurora")
+        stamp = (pattern, PREVIEW_WIDTH, PREVIEW_HEIGHT)
+        if stamp == self._preview_stamp:
+            return
+        self._preview_stamp = stamp
+
+        def work():
+            frames = album_backdrop.frames(_PREVIEW_PALETTE, (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+                                           pattern, count=PREVIEW_COUNT, edge=(28, 28, 28))
+            self._preview_queue.put((stamp, frames))
+
+        threading.Thread(target=work, daemon=True, name="zero-preview").start()
+
+    def _stop_preview(self):
+        job, self._preview_job = getattr(self, "_preview_job", None), None
+        if job is None:
+            return
+        try:
+            self.window.after_cancel(job)
+        except tk.TclError:
+            pass
+
+    def _preview_tick(self):
+        from PIL import ImageTk
+
+        # Si ya había un turno pendiente (llamada manual o doble planificación),
+        # se cancela para no dejar temporizadores huérfanos.
+        self._stop_preview()
+        try:
+            if not self.window.winfo_exists():
+                return
+            stamp, frames = None, None
+            while True:
+                try:
+                    stamp, frames = self._preview_queue.get_nowait()
+                except queue.Empty:
+                    break
+            if frames is not None and stamp == self._preview_stamp:
+                self._preview_frames = [ImageTk.PhotoImage(frame, master=self.preview)
+                                        for frame in frames]
+                self._preview_phase = 0.0
+            if self._preview_frames:
+                total = len(self._preview_frames)
+                speed = self._preview_speed()
+                if self.player_reactive.get():
+                    # Latido de prueba: enseña cómo responde el patrón al sonido.
+                    beat = 0.5 + 0.5 * math.sin(time.time() * 2.4)
+                    speed *= 0.7 + 0.9 * beat
+                # Un fotograma por turno: a poca velocidad el turno es más largo y
+                # la animación sigue viéndose fluida (nada de fotogramas repetidos).
+                interval = int(round(min(200.0, max(12.0, 1000.0 / (total * speed)))))
+                self._preview_phase = (self._preview_phase + speed * interval / 1000.0) % 1.0
+                index = int(self._preview_phase * total) % total
+                self.preview.itemconfigure(self._preview_item, image=self._preview_frames[index])
+                self._preview_job = self.window.after(interval, self._preview_tick)
+                return
+            self._preview_job = self.window.after(PREVIEW_MS, self._preview_tick)
+        except tk.TclError:
+            return
+
     def _build_data_tab(self, panel):
         from tkinter import ttk
 
         from core.app_settings import chat_history_enabled
 
-        ttk.Label(panel, text="Copia de seguridad", font=("Segoe UI", 12, "bold")).pack(anchor="w")
-        ttk.Label(
-            panel, text="Exporta perfiles de color, frases, calibración de voz, secuencias TAS y "
-            "perfiles por app en un único archivo para restaurarlos aquí o en otro equipo.",
-            wraplength=475, justify="left",
-        ).pack(anchor="w", pady=(4, 6))
-        backup_row = ttk.Frame(panel)
+        body = self._section(panel, "Copia de seguridad",
+                             "Exporta perfiles de color, frases, calibración de voz, secuencias TAS y "
+                             "perfiles por app en un único archivo para restaurarlos aquí o en otro equipo.",
+                             first=True)
+        backup_row = ttk.Frame(body)
         backup_row.pack(anchor="w")
         ttk.Button(backup_row, text="Exportar ajustes…",
                    command=self._export_settings).pack(side="left")
         ttk.Button(backup_row, text="Importar ajustes…",
                    command=self._import_settings).pack(side="left", padx=(6, 0))
 
-        ttk.Separator(panel).pack(fill="x", pady=(14, 12))
-        ttk.Label(panel, text="Conversaciones", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(
-            panel, text="Guarda el chat en este equipo para buscarlo después. Al reiniciar Zero, "
-            "el chat reaparece con la conversación anterior.",
-            wraplength=475, justify="left",
-        ).pack(anchor="w", pady=(4, 6))
+        body = self._section(panel, "Conversaciones",
+                             "Guarda el chat en este equipo para buscarlo después. Al reiniciar Zero, "
+                             "el chat reaparece con la conversación anterior.")
         self.chat_history = tk.BooleanVar(value=chat_history_enabled())
         ttk.Checkbutton(
-            panel, text="Guardar el chat para poder buscarlo después",
+            body, text="Guardar el chat para poder buscarlo después",
             variable=self.chat_history, command=self._toggle_chat_history,
-        ).pack(anchor="w", pady=(2, 0))
-        history_row = ttk.Frame(panel)
-        history_row.pack(anchor="w", pady=(6, 0))
+        ).pack(anchor="w")
+        history_row = ttk.Frame(body)
+        history_row.pack(anchor="w", pady=(8, 0))
         ttk.Button(history_row, text="Ver historial…", command=self._open_chat_history).pack(side="left")
         ttk.Button(history_row, text="Borrar historial",
                    command=self._clear_chat_history).pack(side="left", padx=(6, 0))
 
-        ttk.Separator(panel).pack(fill="x", pady=(14, 12))
-        ttk.Label(panel, text="Actividad", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(
-            panel, text="Resumen de los últimos 30 días: órdenes, aciertos, latencia y las que más fallan.",
-            wraplength=475, justify="left",
-        ).pack(anchor="w", pady=(4, 6))
+        body = self._section(panel, "Actividad",
+                             "Resumen de los últimos 30 días: órdenes, aciertos, latencia y las que "
+                             "más fallan.")
         self.activity_summary = tk.StringVar(value="Se calcula al abrir esta pestaña.")
-        ttk.Label(panel, textvariable=self.activity_summary, wraplength=475, justify="left").pack(
-            anchor="w", pady=(4, 0),
-        )
-        activity_row = ttk.Frame(panel)
-        activity_row.pack(anchor="w", pady=(6, 0))
+        ttk.Label(body, textvariable=self.activity_summary, wraplength=475, justify="left").pack(anchor="w")
+        activity_row = ttk.Frame(body)
+        activity_row.pack(anchor="w", pady=(8, 0))
         ttk.Button(activity_row, text="Actualizar resumen", command=self._load_activity).pack(side="left")
         ttk.Button(activity_row, text="Borrar métricas",
                    command=self._clear_activity).pack(side="left", padx=(6, 0))
@@ -1514,6 +2087,32 @@ class SettingsWindow:
         variable = self.__dict__.get("handsfree")
         if variable is not None:
             variable.set(bool(value))
+
+    def _toggle_discord_presence(self):
+        from core.app_settings import save_settings
+
+        wanted = bool(self.discord_presence.get())
+        try:
+            save_settings({"discord_presence": wanted})
+        except OSError as exc:
+            self.discord_presence.set(not wanted)
+            self.status.set(f"No pude guardar: {exc}")
+            return
+        if self._on_discord_presence is not None:
+            self._on_discord_presence(wanted)
+        if not wanted:
+            self.status.set("Tarjeta de Discord desactivada.")
+            return
+        from core.discord_rpc import linked_client_id
+
+        try:
+            linked = bool(linked_client_id())
+        except Exception:
+            linked = False
+        self.status.set(
+            "Discord mostrará lo que escuchas mientras Zero esté abierto." if linked
+            else "Ajuste guardado. Vincula tu aplicación de Discord para que aparezca la tarjeta."
+        )
 
     def _poll_result(self, result, apply):
         """Espera en la interfaz el resultado de un hilo sin bloquear Tk."""
@@ -1757,14 +2356,10 @@ class SettingsWindow:
 
         from core.app_settings import save_settings, ui_scale
 
-        ttk.Separator(panel).pack(fill="x", pady=(4, 12))
-        ttk.Label(panel, text="Escala de la interfaz", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(
-            panel, text="Aumenta textos y controles sin cambiar la resolución de Windows. "
-            "Se aplica al reiniciar Zero.",
-            wraplength=475, justify="left",
-        ).pack(anchor="w", pady=(4, 6))
-        row = ttk.Frame(panel)
+        body = self._section(panel, "Escala de la interfaz",
+                             "Aumenta textos y controles sin cambiar la resolución de Windows. "
+                             "Se aplica al reiniciar Zero.")
+        row = ttk.Frame(body)
         row.pack(anchor="w")
         choices = ("100", "110", "125", "140", "150")
         current = str(min(choices, key=lambda value: abs(int(value) - ui_scale())))
@@ -1797,9 +2392,11 @@ class SettingsWindow:
 
         from core.app_settings import save_settings
 
-        ttk.Label(panel, text="Ventanas y desplegables", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(4, 0))
-        row = ttk.Frame(panel)
-        row.pack(fill="x", pady=(4, 12))
+        body = self._section(panel, "Ventanas y desplegables",
+                             "Se aplica al chat, al panel de voz, a esta ventana y a los menús.",
+                             first=True)
+        row = ttk.Frame(body)
+        row.pack(fill="x")
         percent = tk.IntVar(master=panel, value=round(window_opacity() * 100))
         ttk.Scale(row, from_=55, to=100, value=percent.get(), style="Zero.Horizontal.TScale",
                   command=lambda value: percent.set(round(float(value)))).pack(side="left", fill="x", expand=True)
@@ -1823,8 +2420,7 @@ class SettingsWindow:
                 self._hud_demo.refresh_opacity()
             self.status.set("Opacidad guardada.")
 
-        ttk.Label(panel, text="Incluye el panel de voz.").pack(anchor="w", pady=(0, 12))
-        ttk.Button(panel, text="Guardar opacidad", command=save_opacity).pack(anchor="w")
+        ttk.Button(body, text="Guardar opacidad", command=save_opacity).pack(anchor="w", pady=(8, 0))
         self._build_ui_scale(panel)
         self._build_app_profiles(panel)
 
@@ -1833,27 +2429,23 @@ class SettingsWindow:
 
         from core import app_profiles
 
-        ttk.Separator(panel).pack(fill="x", pady=(14, 10))
-        ttk.Label(panel, text="Perfiles por app", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(
-            panel, text="Cuando esa aplicación está en primer plano, Zero ajusta el volumen del "
-            "sistema y puede silenciar sus propios avisos.",
-            wraplength=475, justify="left",
-        ).pack(anchor="w", pady=(4, 6))
+        body = self._section(panel, "Perfiles por app",
+                             "Cuando esa aplicación está en primer plano, Zero ajusta el volumen del "
+                             "sistema y puede silenciar sus propios avisos.")
         self.profile_list = tk.Listbox(
-            panel, height=4, bg=SURFACE, fg=TEXT, selectbackground=SELECT, selectforeground=TEXT,
+            body, height=4, bg=SURFACE, fg=TEXT, selectbackground=SELECT, selectforeground=TEXT,
             highlightthickness=0, borderwidth=0, activestyle="none", font=("Segoe UI", 9),
         )
         self.profile_list.pack(fill="x", pady=(4, 6))
         self.profiles = app_profiles.load()
         self._refresh_profile_list()
-        buttons = ttk.Frame(panel)
+        buttons = ttk.Frame(body)
         buttons.pack(anchor="w")
         ttk.Button(buttons, text="Añadir app en primer plano",
                    command=self._add_foreground_profile).pack(side="left")
         ttk.Button(buttons, text="Quitar", command=self._remove_profile).pack(side="left", padx=(6, 0))
         self.profile_hint = tk.StringVar(value="Sin perfiles: Zero no cambia nada.")
-        ttk.Label(panel, textvariable=self.profile_hint, wraplength=475, justify="left").pack(
+        ttk.Label(body, textvariable=self.profile_hint, wraplength=475, justify="left").pack(
             anchor="w", pady=(6, 0),
         )
 
@@ -2554,6 +3146,8 @@ class SettingsWindow:
                 return
             self.status.set(message)
             self.discord_link.configure(state="normal")
+            if self._on_discord_presence is not None:
+                self._on_discord_presence(bool(self.discord_presence.get()))
 
         threading.Thread(target=worker, daemon=True).start()
         self.window.after(150, poll)
@@ -2702,7 +3296,7 @@ class VoiceCalibration:
         restore(self.window, "calibration", 980, 640, min_width=760, min_height=520)
         remember(self.window, "calibration")
         follow_dpi(self.window)
-        self.window.attributes("-topmost", True)
+        raise_then_normal(self.window)
         apply_panel_opacity(self.window)
         self.window.configure(bg=BG)
         self.selected = None
@@ -2857,7 +3451,7 @@ class VoiceCalibration:
     @staticmethod
     def _profile_name(command):
         from core.voice_intent import (
-            DISCORD_CALL, DISCORD_MUSIC_PROMPT, MUSIC_MORE, MUSIC_OPTIONS, NEXT_OPERA_TRACK,
+            DISCORD_CALL, DISCORD_CHANNEL_PICKER, DISCORD_MUSIC_PROMPT, MUSIC_MORE, MUSIC_OPTIONS, NEXT_OPERA_TRACK,
             OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, PAUSE_OPERA_TRACK, PLAY_OPERA_MUSIC,
             PREVIOUS_OPERA_TRACK, RESUME_OPERA_TRACK, SHOW_OPERA_TRACK, SHUTDOWN_CANCEL, SHUTDOWN_CONFIRM,
             STOP_DISCORD_SHARE, VOLUME_DOWN_MUSIC, VOLUME_UP_MUSIC, WINDOWS_SHUTDOWN, display_name,
@@ -2871,6 +3465,8 @@ class VoiceCalibration:
             return "Ver registros"
         if command == DISCORD_CALL:
             return "Llamada disco"
+        if command == DISCORD_CHANNEL_PICKER:
+            return "Canales de voz de Discord"
         if command == OPEN_NETFLIX_MESSI:
             return "Abrir Netflix · Messi"
         if command == PLAY_OPERA_MUSIC:
@@ -2913,7 +3509,7 @@ class VoiceCalibration:
     @staticmethod
     def _profile_group(command):
         from core.voice_intent import (
-            AUDIO_OUTPUT_COMMANDS, NOW_PLAYING, DISCORD_CALL, DISCORD_CALL_CONTROLS,
+            AUDIO_OUTPUT_COMMANDS, NOW_PLAYING, DISCORD_CALL, DISCORD_CALL_CONTROLS, DISCORD_CHANNEL_PICKER,
             DISCORD_MUSIC_PROMPT, DISCORD_STOP_SHARE_PHRASES, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE,
             DISCORD_LEGACY_MIC, MUSIC_MORE, MUSIC_OPTIONS, OPEN_NETFLIX_MESSI, OPEN_ZERO_LOG, OPERA_TRACK_ACTIONS, PLAY_EXPLOSION, PLAY_OPERA_MUSIC,
             TOGGLE_PRESENCE, SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN,
@@ -2923,6 +3519,8 @@ class VoiceCalibration:
             return ("Zero", "Oye Zero")
         if command == TOGGLE_PRESENCE:
             return ("Zero", "Presencia")
+        if command == DISCORD_CHANNEL_PICKER:
+            return ("Discord", "Elegir canal")
         if command in DISCORD_STOP_SHARE_PHRASES:
             return ("Discord", "Detener directo")
         if command in DISCORD_CALL_CONTROLS:
@@ -3506,7 +4104,7 @@ class DiscordTASEditor:
         apply_panel_opacity(self.window)
         self.window.geometry("+48+120")
         self.window.resizable(False, False)
-        self.window.attributes("-topmost", True)
+        raise_then_normal(self.window)
         self.points = load_points()
         self.controls = []
         panel = tk.Frame(self.window, bg=PANEL, padx=24, pady=20)
@@ -3737,6 +4335,12 @@ class ZeroChat:
         self._music_page = 0
         self._music_listen_until = 0.0
         self._music_hud_job = None
+        self._discord_generation = 0
+        self._discord_picker = None
+        self._discord_destinations = ()
+        self._discord_page = 0
+        self._discord_listen_until = 0.0
+        self._discord_hud_job = None
         self._ai_cancel = None
         self._ai_preview_time = 0.0
         self._shutdown_confirmation_until = 0.0
@@ -3758,7 +4362,12 @@ class ZeroChat:
             self._restore_push_to_talk()
         self.root.bind("<Destroy>", self._on_root_destroyed, add="+")
         self._drain_job = self.root.after(40, self._drain)
-        self._restore_previous_chat()
+        try:
+            from core import chat_history
+
+            chat_history.begin_session()
+        except Exception:
+            pass
         self._app_profiles = self._load_app_profiles()
         self._watch_app_profiles()
         if self.voice_enabled and self._handsfree_wanted():
@@ -3766,27 +4375,6 @@ class ZeroChat:
 
         if not background:
             self._start_backend()
-
-    def _restore_previous_chat(self) -> None:
-        """Retoma al abrir el chat la conversación de la sesión anterior."""
-        try:
-            from core import chat_history
-            from core.app_settings import chat_history_enabled
-
-            chat_history.begin_session()
-            if not chat_history_enabled():
-                return
-            messages = chat_history.previous_session()
-        except Exception:
-            return
-        if not messages:
-            return
-        self._append("— Conversación anterior —", "recalled", remember=False)
-        for message in messages:
-            tag = message["kind"] if message["kind"] in {"user", "assistant", "error"} else "system"
-            self._append(message["text"], tag, remember=False)
-        self._append("— Ahora —", "recalled", remember=False)
-        log(f"Chat restaurado con {len(messages)} mensajes de la sesión anterior")
 
     @staticmethod
     def _handsfree_wanted():
@@ -3860,9 +4448,122 @@ class ZeroChat:
             self.voice_popup.show()
         self.voice_popup.update("Manos libres", "Di una orden; «cancela» para salir.", SIGNAL, mode="listen")
 
+    def _set_discord_presence(self, wanted):
+        """Activa o desactiva la tarjeta de «Escuchando Zero» en Discord."""
+        if wanted:
+            self._start_discord_presence()
+        else:
+            self._stop_discord_presence()
+
+    def _toggle_mini_player(self):
+        self._set_mini_player(bool(self.mini_player_enabled.get()))
+
+    def sync_mini_player(self):
+        """Abre el mini reproductor al arrancar si quedó activado."""
+        from core.app_settings import mini_player
+
+        wanted = mini_player()
+        self.mini_player_enabled.set(wanted)
+        self._set_mini_player(wanted, save=False)
+
+    def _set_mini_player(self, wanted, *, save=True):
+        from core.app_settings import save_settings
+
+        wanted = bool(wanted)
+        if save:
+            try:
+                save_settings({"mini_player": wanted})
+            except OSError as exc:
+                log(f"Mini reproductor: no pude guardar el ajuste ({exc})")
+        if hasattr(self, "mini_player_enabled"):
+            self.mini_player_enabled.set(wanted)
+        window = getattr(self, "_settings_window", None)
+        if window is not None:
+            try:
+                if window.window.winfo_exists():
+                    window.sync_mini_player(wanted)
+            except tk.TclError:
+                pass
+        if wanted:
+            self._show_mini_player()
+        else:
+            self._close_mini_player()
+
+    def _show_mini_player(self):
+        players = [item for item in getattr(self, "_mini_players", []) if item.alive]
+        if players:
+            for player in players:
+                player.show()
+            return
+        from core.app_settings import mini_player_monitors
+        from core.mini_player import MiniPlayer
+
+        wanted = mini_player_monitors()
+        self._mini_players = []
+        for position, monitor in enumerate(wanted):
+            player = MiniPlayer(self.root, on_close=self._mini_player_closed,
+                                monitor=monitor, with_pip=position == 0)
+            self._mini_players.append(player)
+        self._mini_player = self._mini_players[0] if self._mini_players else None
+        log(f"Mini reproductor abierto en {len(self._mini_players)} monitor(es)")
+
+    def _close_mini_player(self):
+        players = getattr(self, "_mini_players", [])
+        self._mini_players = []
+        self._mini_player = None
+        for player in players:
+            player.close(notify=False)
+        if players:
+            log("Mini reproductor cerrado")
+
+    def _mini_player_closed(self):
+        self._mini_players = []
+        self._mini_player = None
+        self._set_mini_player(False)
+
+    def _apply_mini_monitors(self):
+        """Reabre las barras cuando cambias los monitores elegidos."""
+        wanted = bool(self.mini_player_enabled.get())
+        self._close_mini_player()
+        if wanted:
+            self._show_mini_player()
+
+    def sync_discord_presence(self):
+        """Arranca la tarjeta al abrir Zero si el ajuste está activado."""
+        from core.app_settings import discord_presence
+
+        self._set_discord_presence(discord_presence())
+
+    def _start_discord_presence(self):
+        from core.discord_presence import DiscordPresence
+        from core.discord_rpc import linked_client_id
+
+        if getattr(self, "_presence", None) is not None:
+            return
+        try:
+            client_id = linked_client_id()
+        except Exception as exc:
+            log(f"Presencia de Discord: {exc}")
+            return
+        if not client_id:
+            log("Presencia de Discord: vincula la aplicación de Discord en Configuración")
+            return
+        presence = DiscordPresence(client_id, log=log)
+        presence.start()
+        self._presence = presence
+        log("Presencia de Discord activada")
+
+    def _stop_discord_presence(self):
+        presence, self._presence = getattr(self, "_presence", None), None
+        if presence is not None:
+            presence.stop()
+            log("Presencia de Discord desactivada")
+
     def _on_root_destroyed(self, event) -> None:
         if event.widget is not self.root:
             return
+        self._stop_discord_presence()
+        self._close_mini_player()
         for job in (self._drain_job, self._activity_job):
             if job is not None:
                 try:
@@ -3890,6 +4591,7 @@ class ZeroChat:
         self._activity_job = None
         self._compact = False
         self._chat_font_scale = chat_font_scale()
+        self._font_width_scale = 0.0
         restore(self.root, "chat", 492, 620, anchor="bottom-right", margin=28,
                 offset=(0, -16), min_width=360, min_height=380)
         remember(self.root, "chat")
@@ -3940,8 +4642,16 @@ class ZeroChat:
         self.options_menu.add_command(label="Configuración…", command=self._show_settings)
         self.options_menu.add_command(label="Secuencias TAS…", command=self._show_tas_editor)
         self.options_menu.add_command(label="TAS de Discord…", command=self._show_discord_tas_editor)
+        self.options_menu.add_command(label="Canales de voz de Discord…", command=self._open_discord_picker)
         self.options_menu.add_command(label="Abrir navegador de Zero…", command=self._show_browser)
         self.options_menu.add_command(label="Cerrar navegador de Zero", command=self._close_browser)
+        from core.app_settings import mini_player as mini_player_enabled
+
+        self.mini_player_enabled = tk.BooleanVar(value=mini_player_enabled())
+        self.options_menu.add_checkbutton(
+            label="Mini reproductor", variable=self.mini_player_enabled,
+            command=self._toggle_mini_player,
+        )
         self.options_menu.add_separator()
         self.options_menu.add_command(label="Reiniciar Zero", command=self._restart)
         self.options_menu.add_command(label="Salir de Zero", command=self.root.destroy)
@@ -4166,23 +4876,28 @@ class ZeroChat:
             self._reflow.schedule()
 
     def _apply_reflow(self) -> None:
-        """Ajusta márgenes y burbujas al ancho real para que el chat respire igual."""
+        """Ajusta márgenes, burbujas y tamaño del texto al ancho real de la ventana."""
         try:
-            width = self.root.winfo_width()
-            self.transcript.tag_configure(
-                "author_user", lmargin1=max(9, min(24, round(width * 0.030))),
-                lmargin2=max(9, min(24, round(width * 0.030))),
-            )
-            self.transcript.tag_configure(
-                "user", lmargin1=max(9, min(24, round(width * 0.030))),
-                lmargin2=max(9, min(24, round(width * 0.030))),
-            )
+            width = max(300, self.root.winfo_width())
+            margin = max(9, min(24, round(width * 0.030)))
+            self.transcript.tag_configure("author_user", lmargin1=margin, lmargin2=margin)
+            self.transcript.tag_configure("user", lmargin1=margin, lmargin2=margin)
             self.transcript.configure(padx=max(12, min(20, round(width * 0.036))))
+            self._apply_chat_fonts(width)
         except tk.TclError:
             pass
 
-    def _apply_chat_fonts(self) -> None:
-        factor = ui_factor(self.root) * self._chat_font_scale / 100
+    def _apply_chat_fonts(self, width=None) -> None:
+        forced = width is None
+        width = width if width is not None else self.root.winfo_width()
+        if width <= 1:
+            width = CHAT_BASE_WIDTH
+        # Ventana más pequeña, letra más pequeña (y al revés), con límites.
+        responsive = min(1.35, max(0.76, width / CHAT_BASE_WIDTH))
+        if not forced and abs(responsive - self._font_width_scale) < 0.02:
+            return
+        self._font_width_scale = responsive
+        factor = ui_factor(self.root) * self._chat_font_scale / 100 * responsive
 
         def point(value):
             # Tamaño negativo = píxeles: así el zoom y el DPI se recalculan sin caché.
@@ -4197,6 +4912,12 @@ class ZeroChat:
         self.transcript.tag_configure("recalled", font=("Segoe UI", point(8)))
         for key in TASK_COLORS:
             self.transcript.tag_configure(f"task_{key}", font=("Segoe UI", point(9), "bold"))
+        entry = getattr(self, "entry", None)
+        if entry is not None:
+            try:
+                entry.configure(font=("Segoe UI", point(10)))
+            except tk.TclError:
+                pass
 
     def _zoom_chat(self, event):
         step = 5 if event.delta > 0 else -5
@@ -4398,6 +5119,10 @@ class ZeroChat:
                 on_push_to_talk=self._save_push_to_talk if self.voice_enabled else None,
                 on_restart=self._restart,
                 on_handsfree=self._set_handsfree,
+                on_discord_presence=self._set_discord_presence,
+                on_mini_player=self._set_mini_player,
+                on_mini_monitors=self._apply_mini_monitors,
+                open_channels=self._open_discord_picker,
             )
         settings.show_voice_action(command)
 
@@ -4742,7 +5467,8 @@ class ZeroChat:
 
         from core.voice_intent import (
             AI_EXPLAIN_WINDOW, AI_MODE_OFF, AI_MODE_ON, ai_command,
-            CLOSE_PHRASES, DISCORD_CALL_CONTROLS, DISCORD_MUSIC_PROMPT, FOLLOWUP_CHOICES, OPEN_DISCORD_SHARE, STOP_DISCORD_SHARE,
+            CLOSE_PHRASES, DISCORD_CALL_CONTROLS, DISCORD_CHANNEL_PICKER, DISCORD_MUSIC_PROMPT, FOLLOWUP_CHOICES,
+            OPEN_DISCORD_SHARE, STOP_DISCORD_SHARE,
             OPERA_TRACK_ACTIONS, PLAY_DISCORD_TRACK, PLAY_OPERA_MUSIC, PLAY_OPERA_TRACK, MUSIC_MORE,
             music_choice, requested_discord_track, requested_track,
             TOGGLE_PRESENCE, SHUTDOWN_ANSWERS, WINDOWS_DEVICE_COMMANDS, WINDOWS_SHUTDOWN, discord_call_command, followup_answer,
@@ -4782,10 +5508,25 @@ class ZeroChat:
                 self._append(message, "user")
                 self._close_music_picker()
                 return
+        if getattr(self, "_discord_picker", None) is not None:
+            plain = normalize(message).strip(" .")
+            if plain == MUSIC_MORE:
+                self.entry.delete("1.0", "end")
+                self._append(message, "user")
+                self._discord_next_page(voice=False)
+                return
+            if plain in CLOSE_PHRASES:
+                self.entry.delete("1.0", "end")
+                self._append(message, "user")
+                self._close_discord_picker()
+                return
         if (choice := music_choice(message)) is not None:
             self.entry.delete("1.0", "end")
             self._append(message, "user")
-            self._choose_music(choice)
+            if getattr(self, "_discord_picker", None) is not None:
+                self._choose_discord(choice)
+            else:
+                self._choose_music(choice)
             return
         if title := requested_discord_track(message):
             music_command = PLAY_DISCORD_TRACK + title
@@ -4799,6 +5540,11 @@ class ZeroChat:
             self.entry.delete("1.0", "end")
             self._append(message, "user")
             self._run_opera_action(music_command)
+            return
+        if command == DISCORD_CHANNEL_PICKER:
+            self.entry.delete("1.0", "end")
+            self._append(message, "user")
+            self._open_discord_picker()
             return
         if command == DISCORD_MUSIC_PROMPT:
             self.entry.delete("1.0", "end")
@@ -5099,12 +5845,25 @@ class ZeroChat:
                     message, status = change_audio_output(output)
                     mode = "success" if status == "verified" else "error"
                 else:
-                    from core.windows_media import now_playing
+                    from core import zero_media
 
-                    label, message, cover, source = now_playing()
+                    found = zero_media.playback()
+                    if found is None:
+                        label = "Multimedia"
+                        message = "El navegador de Zero no está reproduciendo nada."
+                        source = ""
+                    else:
+                        cover = zero_media.cover(found.art)
+                        label = found.track.title
+                        parts = [found.track.artist or "YouTube Music en Zero"]
+                        if not found.track.playing:
+                            parts.append("En pausa")
+                        message = " · ".join(parts)
+                        source = ""
             except Exception as exc:
-                log(f"Multimedia de Windows: {exc}")
-                message = "No pude cambiar la salida de audio." if output else "No pude consultar la sesión de Windows."
+                log(f"Multimedia del navegador de Zero: {exc}")
+                message = "No pude cambiar la salida de audio." if output else (
+                    "No pude consultar el reproductor del navegador de Zero.")
                 mode = "error"
             self.events.put(("windows_media", label, message, mode, cover, output is None, source))
 
@@ -5382,10 +6141,15 @@ class ZeroChat:
 
         threading.Thread(target=worker, daemon=True, name="zero-music-search").start()
 
-    def _listening_for_music(self):
-        songs, _ = self._music_page_rows()
-        if songs and time.monotonic() < self._music_listen_until:
-            return self._music_generation, len(songs)
+    def _listening_for_choice(self):
+        if self._music_picker is not None:
+            songs, _ = self._music_page_rows()
+            if songs and time.monotonic() < self._music_listen_until:
+                return ("music", self._music_generation), len(songs)
+        if self._discord_picker is not None:
+            destinations, _ = self._discord_page_rows()
+            if destinations and time.monotonic() < self._discord_listen_until:
+                return ("discord", self._discord_generation), len(destinations)
         return None
 
     def _choose_music(self, number):
@@ -5420,6 +6184,107 @@ class ZeroChat:
             self.events.put(("opera_action", message, label, status))
 
         threading.Thread(target=worker, daemon=True, name="zero-music-selection").start()
+
+    def _dismiss_discord_picker(self):
+        self._discord_generation += 1
+        self._discord_destinations = ()
+        self._discord_page = 0
+        self._discord_listen_until = 0.0
+        if self._discord_hud_job is not None:
+            self.root.after_cancel(self._discord_hud_job)
+            self._discord_hud_job = None
+        if self._discord_picker is not None:
+            self._discord_picker.destroy()
+            self._discord_picker = None
+
+    def _close_discord_picker(self):
+        self._dismiss_discord_picker()
+        self.voice_popup.hide()
+
+    def _discord_page_rows(self):
+        start = self._discord_page * MUSIC_PAGE_SIZE
+        return self._discord_destinations[start:start + MUSIC_PAGE_SIZE], start
+
+    def _discord_page_count(self):
+        return max(1, -(-len(self._discord_destinations) // MUSIC_PAGE_SIZE))
+
+    def _show_discord_page(self):
+        destinations, _ = self._discord_page_rows()
+        self._discord_picker.show_page(
+            destinations, page=self._discord_page, pages=self._discord_page_count(),
+        )
+        self._discord_picker.lift()
+        self.voice_popup.window.lift()
+
+    def _show_discord_hud(self, message, color):
+        if self._discord_hud_job is not None:
+            self.root.after_cancel(self._discord_hud_job)
+            self._discord_hud_job = None
+        self.voice_popup.show()
+        self.voice_popup.update("Elige un canal de voz", message, color, mode="question")
+        self._discord_hud_job = self.root.after(30000, self._discord_hud_idle)
+        self.voice_popup.window.lift()
+
+    def _discord_hud_idle(self):
+        self._discord_hud_job = None
+        if self._discord_picker is not None:
+            self._close_discord_picker()
+
+    def _open_discord_picker(self):
+        from core.discord_rpc import list_voice_channels
+
+        self._dismiss_discord_picker()
+        generation = self._discord_generation
+        self._close_voice_session()
+        self.voice_popup.show()
+        self._voice_feedback("Discord", "Buscando canales de voz…", ACCENT, waiting=True)
+
+        def worker():
+            try:
+                destinations = list_voice_channels(lambda: generation != self._discord_generation)
+            except Exception as exc:
+                self.events.put(("discord_rooms", generation, (), str(exc)))
+                return
+            self.events.put(("discord_rooms", generation, destinations, ""))
+
+        threading.Thread(target=worker, daemon=True, name="zero-discord-rooms").start()
+
+    def _discord_next_page(self, *, voice=True):
+        if self._discord_picker is None or not self._discord_destinations:
+            return
+        self._discord_page = (self._discord_page + 1) % self._discord_page_count()
+        self._show_discord_page()
+        pages = self._discord_page_count()
+        message = "Di «opción uno», «opción dos»… o «cerrar»."
+        if pages > 1:
+            message = f"Página {self._discord_page + 1} de {pages} · {message}"
+        self._show_discord_hud(message, YELLOW)
+        self._discord_listen_until = time.monotonic() + 30
+        if voice:
+            sound("ack")
+
+    def _choose_discord(self, number):
+        destinations, _ = self._discord_page_rows()
+        if not 1 <= number <= len(destinations):
+            self._voice_feedback("Canales de Discord", "Elige un número del panel de canales.", ACCENT)
+            return
+        destination = destinations[number - 1]
+        self._dismiss_discord_picker()
+        self._close_voice_session()
+        self._voice_feedback("Discord", f"Entrando en «{destination.channel}»…", ACCENT, waiting=True)
+
+        def worker():
+            try:
+                from core.discord_routine import join_discord_channel
+
+                message, status = join_discord_channel(destination)
+            except Exception as exc:
+                log(f"Canal de Discord [{destination.channel}]: {exc}")
+                message, status = "No pude completar la entrada a este canal.", "error"
+            log(f"Canal de Discord [{destination.label}] [{status}]: {message}")
+            self.events.put(("discord_room", message, status))
+
+        threading.Thread(target=worker, daemon=True, name="zero-discord-join").start()
 
     def _open_fortnite(self, *, voice=False):
         if self._fortnite_busy:
@@ -5460,7 +6325,7 @@ class ZeroChat:
         crash_log.note(f"voz: {command}")
         from core.voice_intent import (
             AI_EXPLAIN_WINDOW, AI_MODE_OFF, AI_MODE_ON, AI_QUESTION_PREFIX,
-            AUDIO_OUTPUT_COMMANDS, NOW_PLAYING, CLOSE_POPUP, FOLLOWUP_CHOICES,
+            AUDIO_OUTPUT_COMMANDS, NOW_PLAYING, CLOSE_POPUP, DISCORD_CHANNEL_PICKER, FOLLOWUP_CHOICES,
             OPEN_DISCORD_SHARE, OPEN_NETFLIX_MESSI, OPEN_ZERO_CHAT, OPEN_ZERO_LOG,
             OPEN_ZERO_SETTINGS,
             DISCORD_CALL_CONTROLS, DISCORD_LEGACY_MIC, DISCORD_MUSIC_PROMPT, DISCORD_MUSIC_QUESTION,
@@ -5512,6 +6377,10 @@ class ZeroChat:
                     log("Voz: cerro el panel de canciones")
                     self._close_music_picker()
                     return
+                if command == CLOSE_POPUP and getattr(self, "_discord_picker", None) is not None:
+                    log("Voz: cerro el panel de canales de Discord")
+                    self._close_discord_picker()
+                    return
                 self.voice_popup.hide()
                 if command == OPEN_ZERO_SETTINGS:
                     self._show_settings()
@@ -5519,7 +6388,10 @@ class ZeroChat:
                     self._show_logs()
             return
         if command == MUSIC_MORE:
-            if getattr(self, "_music_picker", None) is not None and self._music_results:
+            if getattr(self, "_discord_picker", None) is not None and self._discord_destinations:
+                log("Voz: pagina siguiente de canales de Discord")
+                self._discord_next_page()
+            elif getattr(self, "_music_picker", None) is not None and self._music_results:
                 log("Voz: pagina siguiente de canciones")
                 self._music_next_page()
             return
@@ -5534,6 +6406,9 @@ class ZeroChat:
             return
         if command == AI_EXPLAIN_WINDOW:
             self._ask_ai("Explícame esta ventana", window=True, voice=True)
+            return
+        if command == DISCORD_CHANNEL_PICKER:
+            self._open_discord_picker()
             return
         if isinstance(command, str) and command.startswith(AI_QUESTION_PREFIX):
             if self.ai_mode:
@@ -5887,8 +6762,49 @@ class ZeroChat:
                         row.image = ImageTk.PhotoImage(event[3], master=row)
                         row.configure(image=row.image)
 
-                elif kind == "music_voice_choice" and event[1] == self._music_generation:
-                    self._choose_music(event[2])
+                elif kind == "music_voice_choice":
+                    target, generation = event[1]
+                    if target == "music" and generation == self._music_generation:
+                        self._choose_music(event[2])
+                    elif target == "discord" and generation == self._discord_generation:
+                        self._choose_discord(event[2])
+
+                elif kind == "discord_rooms" and event[1] == self._discord_generation:
+                    from core.discord_picker import show_discord_picker
+
+                    _, _, destinations, error = event
+                    if error:
+                        self.voice_popup.show()
+                        self._voice_feedback("Discord", error, ERROR_COLOR)
+                    elif not destinations:
+                        self.voice_popup.show()
+                        self._voice_feedback("Discord", "No encontré canales de voz en tus servidores.", ERROR_COLOR)
+                    else:
+                        self._discord_destinations = tuple(destinations)
+                        self._discord_page = 0
+                        self._show_discord_hud(
+                            "Di «opción uno», «opción dos»… o «cerrar»." if self._discord_page_count() == 1
+                            else "Di «opción uno», «opción dos»… «siguiente» o «cerrar».",
+                            YELLOW,
+                        )
+                        self._discord_picker = show_discord_picker(
+                            self.root, self._discord_page_rows()[0], self._choose_discord,
+                            self._close_discord_picker,
+                            anchor=self.voice_popup.panel_rect(), bounds=self.voice_popup.monitor(),
+                            pages=self._discord_page_count(),
+                        )
+                        self.voice_popup.window.lift()
+                        sound("question")
+                        self._discord_listen_until = time.monotonic() + 30
+
+                elif kind == "discord_room":
+                    _, message, status = event
+                    self._append(message, "system")
+                    self.voice_popup.show()
+                    verified = status == "verified"
+                    self.voice_popup.update("Discord", message, SIGNAL if verified else ERROR_COLOR,
+                                            mode="success" if verified else "error")
+                    sound("done" if verified else "error")
 
                 elif kind in {"discord_share", "opera_action", "presence_mode"}:
                     self._append(event[1], "system")
@@ -6169,7 +7085,7 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
                 kwargs={"music_titles": os.name == "nt", "ai_active": lambda: chat.ai_mode,
                         "push_to_talk": chat._tas_hotkeys.push_to_talk_state,
                         "on_push_to_talk": lambda waiting: chat.events.put(("push_to_talk", waiting)),
-                        "music_selection": chat._listening_for_music,
+                        "music_selection": chat._listening_for_choice,
                         "continuous": lambda: chat._handsfree,
                         "on_music_choice": lambda generation, number: chat.events.put(("music_voice_choice", generation, number))},
                 daemon=True,
@@ -6190,6 +7106,8 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
 
         messagebox.showerror("ZERO", f"No se pudo iniciar el overlay:\n{exc}")
         raise
+    chat.sync_discord_presence()
+    chat.sync_mini_player()
     if calibrate:
         chat._show_voice_calibration()
     if edit_tas:

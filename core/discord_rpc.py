@@ -20,6 +20,7 @@ from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Lock
+from typing import NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 
@@ -43,6 +44,17 @@ class DiscordRPCError(RuntimeError):
 
 class DiscordAuthError(DiscordRPCError):
     """Discord rechazó la autorización; solo se arregla volviendo a vincular."""
+
+
+class VoiceDestination(NamedTuple):
+    guild_id: str
+    guild: str
+    channel_id: str
+    channel: str
+
+    @property
+    def label(self) -> str:
+        return f"«{self.channel}» de {self.guild}"
 
 
 def _is_id(value):
@@ -371,38 +383,74 @@ def link_discord(client_id):
         _REJECTED = ""
 
 
+async def _select_voice_channel(rpc, guild_id, target, label, check_running):
+    selected = await rpc.command("GET_SELECTED_VOICE_CHANNEL")
+    if selected:
+        if selected.get("id") == target:
+            return f"Ya estás en {label}.", "verified"
+        raise DiscordRPCError("Ya estás en otra llamada de Discord. Sal de esa llamada antes de pedir este canal.")
+    check_running()
+    unverified = (
+        f"No pude confirmar la conexión a {label} en Discord.",
+        "unverified",
+    )
+    try:
+        await rpc.command("SELECT_VOICE_CHANNEL", {
+            "channel_id": target, "navigate": False,
+        }, wait=9)
+    except DiscordRPCError as exc:
+        if exc.code == 5003:
+            raise DiscordRPCError("Discord indicó que ya hay otra llamada activa.") from None
+        raise
+    except (asyncio.IncompleteReadError, OSError, ValueError):
+        return unverified
+    try:
+        selected = await rpc.command("GET_SELECTED_VOICE_CHANNEL")
+    except (DiscordRPCError, asyncio.IncompleteReadError, OSError, ValueError):
+        return unverified
+    if selected and selected.get("id") == target and selected.get("guild_id", guild_id) == guild_id:
+        return f"Discord confirmó la conexión a {label}.", "verified"
+    return unverified
+
+
 async def _join(config, name, check_running):
     async with _connect(config["client_id"]) as rpc:
         await _authenticate(rpc, config)
         guild_id, channels = await _voice_channels(rpc)
         target = _resolve_channel(channels, name)
-        selected = await rpc.command("GET_SELECTED_VOICE_CHANNEL")
-        if selected:
-            if selected.get("id") == target:
-                return f"Ya estás en «{name.title()}» de Los Papus.", "verified"
-            raise DiscordRPCError("Ya estás en otra llamada de Discord. Sal de esa llamada antes de pedir este canal.")
-        check_running()
-        unverified = (
-            f"No pude confirmar la conexión a «{name.title()}» en Discord.",
-            "unverified",
+        return await _select_voice_channel(
+            rpc, guild_id, target, f"«{name.title()}» de Los Papus", check_running,
         )
+
+
+async def _voice_destinations(rpc):
+    guilds = (await rpc.command("GET_GUILDS")).get("guilds") or []
+    destinations = []
+    for guild in guilds:
+        guild_id = guild.get("id")
+        guild_name = " ".join(str(guild.get("name") or "").split())
+        if not _is_id(guild_id) or not guild_name:
+            continue
         try:
-            await rpc.command("SELECT_VOICE_CHANNEL", {
-                "channel_id": target, "navigate": False,
-            }, wait=9)
-        except DiscordRPCError as exc:
-            if exc.code == 5003:
-                raise DiscordRPCError("Discord indicó que ya hay otra llamada activa.") from None
-            raise
-        except (asyncio.IncompleteReadError, OSError, ValueError):
-            return unverified
-        try:
-            selected = await rpc.command("GET_SELECTED_VOICE_CHANNEL")
-        except (DiscordRPCError, asyncio.IncompleteReadError, OSError, ValueError):
-            return unverified
-        if selected and selected.get("id") == target and selected.get("guild_id", guild_id) == guild_id:
-            return f"Discord confirmó la conexión a «{name.title()}» de Los Papus.", "verified"
-        return unverified
+            response = await rpc.command("GET_CHANNELS", {"guild_id": guild_id})
+        except DiscordRPCError:
+            # Un servidor sin acceso no debe tumbar la lista completa.
+            continue
+        for channel in response.get("channels") or []:
+            channel_id = channel.get("id")
+            channel_name = " ".join(str(channel.get("name") or "").split())
+            if channel.get("type") != 2 or not _is_id(channel_id) or not channel_name:
+                continue
+            destinations.append(VoiceDestination(guild_id, guild_name, channel_id, channel_name))
+    return tuple(sorted(destinations, key=lambda item: (normalize(item.guild), normalize(item.channel))))
+
+
+async def _join_destination(config, destination, check_running):
+    async with _connect(config["client_id"]) as rpc:
+        await _authenticate(rpc, config)
+        return await _select_voice_channel(
+            rpc, destination.guild_id, destination.channel_id, destination.label, check_running,
+        )
 
 
 def _active_config(check_running):
@@ -430,6 +478,27 @@ def join_linked_discord(name, check_running):
     """Devuelve None si todavía no se ha vinculado una aplicación."""
     config = _active_config(check_running)
     return asyncio.run(_join(config, name, check_running)) if config is not None else None
+
+
+def list_voice_channels(check_running) -> tuple[VoiceDestination, ...]:
+    """Canales de voz de todos los servidores de la cuenta vinculada."""
+    config = _active_config(check_running)
+    if config is None:
+        raise DiscordRPCError("Vincula Discord en Configuración para ver los canales de voz.")
+
+    async def run():
+        async with _connect(config["client_id"]) as rpc:
+            await _authenticate(rpc, config)
+            check_running()
+            return await _voice_destinations(rpc)
+
+    return asyncio.run(run())
+
+
+def join_linked_channel(destination: VoiceDestination, check_running):
+    """Devuelve None si todavía no se ha vinculado una aplicación."""
+    config = _active_config(check_running)
+    return asyncio.run(_join_destination(config, destination, check_running)) if config is not None else None
 
 
 async def _leave(config, check_running):

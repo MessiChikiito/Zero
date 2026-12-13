@@ -1,4 +1,4 @@
-param([string]$WatchSource)
+param([string]$WatchSource, [switch]$Watch, [switch]$NoCover)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -21,6 +21,70 @@ function Wait-WinRt($operation, [type]$type) {
 }
 
 $manager = Wait-WinRt ($managerType::RequestAsync()) $managerType
+if ($Watch) {
+    # Una sola línea JSON cada vez que cambia la pista o la posición salta.
+    # Sin sesión duerme más: así puede quedarse abierto sin gastar CPU.
+    $lastKey = $null
+    $lastPosition = 0.0
+    $lastTick = [DateTimeOffset]::UtcNow
+    while ($true) {
+        $sleep = 2500
+        $session = $manager.GetCurrentSession()
+        $status = $null
+        if ($null -ne $session) {
+            try { $status = $session.GetPlaybackInfo().PlaybackStatus.ToString() } catch { $status = $null }
+        }
+        if ($null -ne $session -and $status -in @('Playing', 'Paused')) {
+            $sleep = 400
+            if ($status -eq 'Paused') { $sleep = 900 }
+            try {
+                $metadata = Wait-WinRt ($session.TryGetMediaPropertiesAsync()) $metadataType
+                $timeline = $session.GetTimelineProperties()
+                $start = $timeline.StartTime.TotalSeconds
+                $end = $timeline.EndTime.TotalSeconds
+                $duration = 0.0
+                $position = 0.0
+                if ($end -gt $start) {
+                    $duration = $end - $start
+                    $position = $timeline.Position.TotalSeconds - $start
+                    if ($status -eq 'Playing') {
+                        $position += ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalSeconds
+                    }
+                    $position = [math]::Max(0, [math]::Min($position, $duration))
+                }
+                $now = [DateTimeOffset]::UtcNow
+                $key = (@($metadata.Title, $metadata.Artist, $metadata.AlbumTitle, $metadata.Subtitle,
+                           $session.SourceAppUserModelId, $status, [math]::Round($duration, 1)) -join '|')
+                $expected = $lastPosition
+                if ($lastKey -ne $null -and $lastKey -ne 'null' -and $status -eq 'Playing') {
+                    $expected += ($now - $lastTick).TotalSeconds
+                }
+                if ($key -ne $lastKey -or [math]::Abs($position - $expected) -gt 2) {
+                    [ordered]@{
+                        title = $metadata.Title
+                        artist = $metadata.Artist
+                        album = $metadata.AlbumTitle
+                        subtitle = $metadata.Subtitle
+                        source = $session.SourceAppUserModelId
+                        playback = $status
+                        position = [math]::Round($position, 1)
+                        duration = [math]::Round($duration, 1)
+                        cover = $null
+                    } | ConvertTo-Json -Compress | ForEach-Object { [Console]::WriteLine($_) }
+                    $lastKey = $key
+                    $lastPosition = $position
+                    $lastTick = $now
+                }
+            } catch {
+                # Un fallo puntual de WinRT no cierra el vigía.
+            }
+        } elseif ($lastKey -ne 'null') {
+            [Console]::WriteLine('null')
+            $lastKey = 'null'
+        }
+        Start-Sleep -Milliseconds $sleep
+    }
+}
 if ($WatchSource) {
     $last = $null
     while ($true) {
@@ -40,8 +104,26 @@ if ($null -eq $session) {
     exit
 }
 $metadata = Wait-WinRt ($session.TryGetMediaPropertiesAsync()) $metadataType
+$playback = $session.GetPlaybackInfo().PlaybackStatus.ToString()
+$position = 0.0
+$duration = 0.0
+try {
+    $timeline = $session.GetTimelineProperties()
+    $start = $timeline.StartTime.TotalSeconds
+    $end = $timeline.EndTime.TotalSeconds
+    if ($end -gt $start) {
+        $duration = $end - $start
+        $position = $timeline.Position.TotalSeconds - $start
+        if ($playback -eq 'Playing') {
+            $position += ([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalSeconds
+        }
+        $position = [math]::Max(0, [math]::Min($position, $duration))
+    }
+} catch {
+    # Sin línea de tiempo solo se pierde la barra de progreso.
+}
 $cover = $null
-if ($null -ne $metadata.Thumbnail) {
+if (-not $NoCover -and $null -ne $metadata.Thumbnail) {
     $stream = $null
     $reader = $null
     try {
@@ -71,6 +153,8 @@ if ($null -ne $metadata.Thumbnail) {
     album = $metadata.AlbumTitle
     subtitle = $metadata.Subtitle
     source = $session.SourceAppUserModelId
-    playback = $session.GetPlaybackInfo().PlaybackStatus.ToString()
+    playback = $playback
+    position = [math]::Round($position, 1)
+    duration = [math]::Round($duration, 1)
     cover = $cover
 } | ConvertTo-Json -Compress

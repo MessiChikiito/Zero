@@ -251,6 +251,19 @@ class ChatCompactTests(unittest.TestCase):
         self.assertTrue(chat.mark.winfo_manager())
         self.assertFalse(app_settings.chat_compact())
 
+    def test_chat_text_follows_the_window_width(self):
+        from tkinter import font as tkfont
+
+        chat = zero_chat.ZeroChat(self.root, background=True, voice_enabled=False)
+        self.root.update()
+
+        chat._apply_chat_fonts(420)
+        small = abs(int(tkfont.Font(root=self.root, font=chat.transcript.cget("font")).cget("size")))
+        chat._apply_chat_fonts(760)
+        large = abs(int(tkfont.Font(root=self.root, font=chat.transcript.cget("font")).cget("size")))
+
+        self.assertLess(small, large)
+
 
 if __name__ == "__main__":
     unittest.main()

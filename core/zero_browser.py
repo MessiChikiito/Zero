@@ -24,8 +24,10 @@ _START_ACTIONS = {"show", "maximize", "play", "music"}
 _BACKGROUND_ACTIONS = {"play", "music"}
 # Acciones que tocan el reproductor: se ejecutan en serie para no cruzar
 # resultados de JavaScript. Mostrar la ventana no espera a ninguna de ellas.
-_SERIAL_ACTIONS = {"play", "music", "pause", "resume", "next", "previous", "volume_up", "volume_down"}
-_TIMEOUTS = {"play": 85, "music": 85, "resume": 85, "maximize": 25, "show": 25}
+_SERIAL_ACTIONS = {"play", "music", "pause", "resume", "next", "previous", "volume_up",
+                   "volume_down", "volume"}
+_TIMEOUTS = {"play": 85, "music": 85, "resume": 85, "maximize": 25, "show": 25, "now": 4,
+             "seek": 6, "skip": 6, "shuffle": 6, "like": 6}
 # La X del navegador lo oculta; solo el cierre desde Zero termina el proceso.
 _allow_close = False
 
@@ -46,6 +48,58 @@ _RESUME_LOADED = """(() => {
     const v = document.querySelector('video');
     if (v?.getAttribute('src') && !v.ended && v.readyState) { v.play().catch(() => {}); return true; }
     return false;
+})()"""
+
+# Título, carátula y estado que Zero publica como presencia en Discord.
+_NOW_PLAYING = """(() => {
+    const bar = document.querySelector('ytmusic-player-bar');
+    const video = document.querySelector('video.html5-main-video, video');
+    const artworks = navigator.mediaSession?.metadata?.artwork || [];
+    const image = bar?.querySelector('#song-image img, .image img, img');
+    const shape = document.querySelector(
+        'ytmusic-like-button-renderer #button-shape-like, ytmusic-like-button-renderer #like-button');
+    const shuffle = bar && [...bar.querySelectorAll('button, tp-yt-paper-icon-button, yt-icon-button')]
+        .find(el => /shuffle|aleat/i.test(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`));
+    return {
+        id: new URL(location.href).searchParams.get('v') || '',
+        title: bar?.querySelector('.title')?.textContent.trim()
+            || navigator.mediaSession?.metadata?.title || '',
+        artist: bar?.querySelector('.byline')?.textContent.trim()
+            || navigator.mediaSession?.metadata?.artist || '',
+        art: artworks.length ? artworks[artworks.length - 1].src
+            : (image?.currentSrc || image?.src || ''),
+        playing: Boolean(video && !video.paused && !video.ended),
+        paused: Boolean(video && video.paused),
+        position: video ? video.currentTime : 0,
+        duration: video && isFinite(video.duration) ? video.duration : 0,
+        liked: (shape?.getAttribute('aria-pressed') === 'true')
+            || (shape?.querySelector('button')?.getAttribute('aria-pressed') === 'true'),
+        shuffle: shuffle?.getAttribute('aria-pressed') === 'true',
+        volume: (() => {
+            const player = document.querySelector('#movie_player');
+            if (player && typeof player.getVolume === 'function') return Math.round(player.getVolume());
+            return video && !video.muted ? Math.round(video.volume * 100) : 0;
+        })(),
+    };
+})()"""
+
+# El reproductor usa botones con nombre accesible localizado ("Aleatorio").
+_SHUFFLE_TOGGLE = """(() => {
+    const bar = document.querySelector('ytmusic-player-bar');
+    const button = bar && [...bar.querySelectorAll('button, tp-yt-paper-icon-button, yt-icon-button')]
+        .find(el => /shuffle|aleat/i.test(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`));
+    if (!button) return null;
+    button.click();
+    return true;
+})()"""
+
+_LIKE_TOGGLE = """(() => {
+    const shape = document.querySelector(
+        'ytmusic-like-button-renderer #button-shape-like, ytmusic-like-button-renderer #like-button');
+    const button = shape?.tagName === 'BUTTON' ? shape : shape?.querySelector('button');
+    if (!button) return null;
+    button.click();
+    return true;
 })()"""
 
 _MEDIA_STATE = """(() => {
@@ -72,6 +126,16 @@ _VOLUME_CHANGE = """(() => {
     return level;
 })()"""
 _VOLUME_STEP = 10
+_VOLUME_SET = """(() => {
+    const video = document.querySelector('video.html5-main-video, video');
+    if (!video) return null;
+    const player = document.querySelector('#movie_player');
+    const level = Math.max(0, Math.min(100, Math.round(%s)));
+    if (player && typeof player.setVolume === 'function') player.setVolume(level);
+    video.muted = false;
+    video.volume = level / 100;
+    return level;
+})()"""
 
 
 def navigation_url(text):
@@ -117,7 +181,7 @@ class ZeroBrowser:
             except OSError:
                 pass
 
-    def request(self, action, song=None):
+    def request(self, action, song=None, value=None):
         process = self._open(action)
         if isinstance(process, tuple):
             return process
@@ -126,6 +190,8 @@ class ZeroBrowser:
         with self._write:
             self._pending[token] = answer
             request = {"action": action, "id": song.video_id if song else None, "token": token}
+            if value is not None:
+                request["value"] = value
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()
@@ -363,7 +429,12 @@ def _confirm_playback(window, video_id=None):
     return "YouTube Music no confirmó la reproducción. Abre el navegador de Zero para revisar el reproductor.", "error"
 
 
-def _browser_action(window, action, video_id):
+def _clock(seconds):
+    minutes, rest = divmod(int(max(0.0, seconds)), 60)
+    return f"{minutes}:{rest:02d}"
+
+
+def _browser_action(window, action, video_id, value=None):
     from core.music_search import VIDEO_ID
 
     if action in {"show", "maximize"}:
@@ -398,12 +469,57 @@ def _browser_action(window, action, video_id):
         return "El navegador de Zero está listo. Pide el título de una canción de YouTube Music.", "error"
     if _music_page(window) is None:
         return "Abre YouTube Music en el navegador de Zero para usar los controles.", "error"
+    if action == "now":
+        state = window.evaluate_js(_NOW_PLAYING)
+        return (json.dumps(state, ensure_ascii=False) if isinstance(state, dict) else ""), "current"
+    if action in {"seek", "skip"}:
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError):
+            return "Posición de reproducción no válida.", "error"
+        if seconds != seconds or abs(seconds) > 86_400:
+            return "Posición de reproducción no válida.", "error"
+        if action == "seek":
+            script = f"""(() => {{
+                const v = document.querySelector('video.html5-main-video, video');
+                if (!v) return null;
+                v.currentTime = Math.max(0, Math.min({seconds}, v.duration || {seconds}));
+                return v.currentTime;
+            }})()"""
+        else:
+            script = f"""(() => {{
+                const v = document.querySelector('video.html5-main-video, video');
+                if (!v) return null;
+                v.currentTime = Math.max(0, Math.min(v.currentTime + {seconds}, v.duration || 0));
+                return v.currentTime;
+            }})()"""
+        position = window.evaluate_js(script)
+        if isinstance(position, (int, float)):
+            return f"Reproducción en {_clock(position)}.", "verified"
+        return "YouTube Music no confirmó la nueva posición.", "error"
+    if action == "shuffle":
+        if window.evaluate_js(_SHUFFLE_TOGGLE) is True:
+            return "Cambié el modo aleatorio de YouTube Music.", "verified"
+        return "YouTube Music no mostró el control de aleatorio.", "error"
+    if action == "like":
+        if window.evaluate_js(_LIKE_TOGGLE) is True:
+            return "Cambié el «me gusta» de la pista.", "verified"
+        return "YouTube Music no mostró el botón de «me gusta».", "error"
     if action in {"volume_up", "volume_down"}:
         step = _VOLUME_STEP if action == "volume_up" else -_VOLUME_STEP
         level = window.evaluate_js(_VOLUME_CHANGE % step)
         if isinstance(level, (int, float)):
             verb = "Subí" if action == "volume_up" else "Bajé"
             return f"{verb} el volumen de YouTube Music al {int(level)}%.", "verified"
+        return "YouTube Music no tiene una pista lista para cambiar el volumen.", "error"
+    if action == "volume":
+        try:
+            level = max(0, min(100, round(float(value))))
+        except (TypeError, ValueError):
+            return "Nivel de volumen no válido.", "error"
+        applied = window.evaluate_js(_VOLUME_SET % level)
+        if isinstance(applied, (int, float)):
+            return f"Volumen de YouTube Music al {int(applied)}%.", "verified"
         return "YouTube Music no tiene una pista lista para cambiar el volumen.", "error"
     if action == "pause":
         window.run_js("document.querySelector('video')?.pause()")
@@ -446,7 +562,7 @@ def _serve_browser(window):
 
     def handle(request):
         try:
-            reply = _browser_action(window, request.get("action"), request.get("id"))
+            reply = _browser_action(window, request.get("action"), request.get("id"), request.get("value"))
         except Exception:
             reply = "No pude completar la acción en el navegador de Zero.", "error"
         event = _reply_event(request, reply)

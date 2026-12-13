@@ -6,6 +6,7 @@ import tkinter as tk
 from PIL import Image, ImageTk
 
 from core.app_settings import apply_panel_opacity
+from core.ui_layout import mark_tool_window
 from core.ui_theme import BORDER, DISPLAY_FONT, MUTED, PANEL, SURFACE, TEXT
 from core.voice_hud import monitor_bounds, place_window
 
@@ -25,6 +26,7 @@ class MusicPicker:
         self.window.title("Zero · Canciones")
         self.window.overrideredirect(True)
         self.window.attributes("-topmost", True)
+        mark_tool_window(self.window)
         apply_panel_opacity(self.window)
         self.window.configure(bg=BORDER, padx=1, pady=1)
         body = tk.Frame(self.window, bg=PANEL, padx=7, pady=7)
