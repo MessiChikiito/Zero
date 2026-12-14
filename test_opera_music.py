@@ -313,6 +313,28 @@ class ZeroBrowserTests(unittest.TestCase):
         self.assertEqual(status, "error")
         self.assertIn("volumen", message)
 
+    def test_now_playing_prefers_the_players_per_track_times(self):
+        from core import zero_browser
+
+        # En autoplay el <video> engancha las pistas en una línea de tiempo
+        # continua; la posición y la duración de la canción son las del
+        # reproductor, no las de ese elemento.
+        script = zero_browser._NOW_PLAYING
+        self.assertIn("player.getCurrentTime()", script)
+        self.assertIn("player.getDuration()", script)
+
+    def test_seek_uses_the_player_timeline(self):
+        from core import zero_browser
+
+        window = mock.Mock()
+        window.get_current_url.return_value = "https://music.youtube.com/watch?v=khnokW3Mw24"
+        window.evaluate_js.return_value = 30.0
+        message, status = zero_browser._browser_action(window, "seek", None, 30.0)
+        self.assertEqual(status, "verified")
+        script = window.evaluate_js.call_args.args[0]
+        self.assertIn("player.seekTo", script)
+        self.assertIn("player.getCurrentTime()", script)
+
     def test_show_answers_before_a_slow_song_request_finishes(self):
         import time
         from queue import Queue

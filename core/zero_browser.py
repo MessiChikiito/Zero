@@ -54,14 +54,18 @@ _RESUME_LOADED = """(() => {
 _NOW_PLAYING = """(() => {
     const bar = document.querySelector('ytmusic-player-bar');
     const video = document.querySelector('video.html5-main-video, video');
-    const videoId = new URL(location.href).searchParams.get('v') || '';
+    const player = document.querySelector('#movie_player');
+    let info = null;
+    try {
+        if (player && typeof player.getVideoData === 'function') info = player.getVideoData();
+    } catch (error) {}
+    const videoId = (info && info.video_id) || new URL(location.href).searchParams.get('v') || '';
     // Zero conserva el volumen entre pistas: YouTube lo reinicia al cargar
     // cada vídeo, así que se reaplica el último nivel que el usuario eligió.
     try {
         const stored = localStorage.getItem('zero-volume');
         const saved = stored === null ? NaN : Number(stored);
         if (video && Number.isFinite(saved) && saved >= 0) {
-            const player = document.querySelector('#movie_player');
             const current = player && typeof player.getVolume === 'function'
                 ? Math.round(player.getVolume()) : Math.round(video.volume * 100);
             const sameTrack = video.dataset.zeroVolumeFor === videoId;
@@ -85,6 +89,20 @@ _NOW_PLAYING = """(() => {
             }
         }
     } catch (error) {}
+    // En reproducción automática YouTube Music engancha la pista siguiente en
+    // el mismo <video>: currentTime y duration siguen la línea de tiempo
+    // continua (al terminar una canción no vuelven a cero). Los tiempos de la
+    // pista actual son los del reproductor.
+    let position = video ? video.currentTime : 0;
+    let duration = video && isFinite(video.duration) ? video.duration : 0;
+    try {
+        if (player) {
+            const current = typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : NaN;
+            const total = typeof player.getDuration === 'function' ? player.getDuration() : NaN;
+            if (Number.isFinite(current) && current >= 0) position = current;
+            if (Number.isFinite(total) && total > 0) duration = total;
+        }
+    } catch (error) {}
     const artworks = navigator.mediaSession?.metadata?.artwork || [];
     const image = bar?.querySelector('#song-image img, .image img, img');
     const shape = document.querySelector(
@@ -94,20 +112,19 @@ _NOW_PLAYING = """(() => {
     return {
         id: videoId,
         title: bar?.querySelector('.title')?.textContent.trim()
-            || navigator.mediaSession?.metadata?.title || '',
+            || navigator.mediaSession?.metadata?.title || (info && info.title) || '',
         artist: bar?.querySelector('.byline')?.textContent.trim()
-            || navigator.mediaSession?.metadata?.artist || '',
+            || navigator.mediaSession?.metadata?.artist || (info && info.author) || '',
         art: artworks.length ? artworks[artworks.length - 1].src
             : (image?.currentSrc || image?.src || ''),
         playing: Boolean(video && !video.paused && !video.ended),
         paused: Boolean(video && video.paused),
-        position: video ? video.currentTime : 0,
-        duration: video && isFinite(video.duration) ? video.duration : 0,
+        position,
+        duration,
         liked: (shape?.getAttribute('aria-pressed') === 'true')
             || (shape?.querySelector('button')?.getAttribute('aria-pressed') === 'true'),
         shuffle: shuffle?.getAttribute('aria-pressed') === 'true',
         volume: (() => {
-            const player = document.querySelector('#movie_player');
             if (player && typeof player.getVolume === 'function') return Math.round(player.getVolume());
             return video && !video.muted ? Math.round(video.volume * 100) : 0;
         })(),
@@ -523,13 +540,30 @@ def _browser_action(window, action, video_id, value=None):
         if action == "seek":
             script = f"""(() => {{
                 const v = document.querySelector('video.html5-main-video, video');
+                const player = document.querySelector('#movie_player');
+                const target = Math.max(0, {seconds});
+                if (player && typeof player.seekTo === 'function') {{
+                    const total = typeof player.getDuration === 'function' ? player.getDuration() : NaN;
+                    const capped = Number.isFinite(total) && total > 0 ? Math.min(target, total) : target;
+                    player.seekTo(capped, true);
+                    return typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : capped;
+                }}
                 if (!v) return null;
-                v.currentTime = Math.max(0, Math.min({seconds}, v.duration || {seconds}));
+                v.currentTime = Math.max(0, Math.min(target, v.duration || target));
                 return v.currentTime;
             }})()"""
         else:
             script = f"""(() => {{
                 const v = document.querySelector('video.html5-main-video, video');
+                const player = document.querySelector('#movie_player');
+                if (player && typeof player.seekTo === 'function'
+                        && typeof player.getCurrentTime === 'function') {{
+                    const total = typeof player.getDuration === 'function' ? player.getDuration() : NaN;
+                    const target = Math.max(0, player.getCurrentTime() + {seconds});
+                    const capped = Number.isFinite(total) && total > 0 ? Math.min(target, total) : target;
+                    player.seekTo(capped, true);
+                    return capped;
+                }}
                 if (!v) return null;
                 v.currentTime = Math.max(0, Math.min(v.currentTime + {seconds}, v.duration || 0));
                 return v.currentTime;

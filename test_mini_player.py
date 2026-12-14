@@ -150,12 +150,14 @@ class BrowserActionTests(unittest.TestCase):
 
         self.assertEqual(status, "verified")
         self.assertIn("1:30", message)
-        self.assertIn("v.currentTime = Math.max(0, Math.min(90.0", window.scripts[0])
+        self.assertIn("player.seekTo(capped, true)", window.scripts[0])
+        self.assertIn("v.currentTime = Math.max(0, Math.min(target", window.scripts[0])
 
     def test_skip_is_relative_and_rejects_invalid_values(self):
         window = _Window(result=42.0)
 
         self.assertEqual(zero_browser._browser_action(window, "skip", None, -10)[1], "verified")
+        self.assertIn("player.getCurrentTime() + -10.0", window.scripts[0])
         self.assertIn("v.currentTime + -10.0", window.scripts[0])
         self.assertEqual(zero_browser._browser_action(window, "seek", None, "mucho")[1], "error")
 
@@ -270,6 +272,25 @@ class MiniPlayerWindowTests(unittest.TestCase):
         player._apply((json.dumps(started), "current"))
         self.assertFalse(player._awaiting_next)
         self.assertAlmostEqual(player._bar_value(), 0.002, places=3)
+
+    def test_autoplay_with_the_players_own_times_starts_the_bar_over(self):
+        player = self._player()
+        first = {"title": "Thriller", "artist": "Michael Jackson", "playing": True,
+                 "position": 598.76, "duration": 599.0, "id": "thriller1"}
+        second = {"title": "I Will Survive", "artist": "Gloria Gaynor", "playing": True,
+                  "position": 0.27, "duration": 194.0, "id": "survive01"}
+        player._apply((json.dumps(first), "current"))
+        player._apply((json.dumps(first), "current"))
+
+        with mock.patch.object(player, "_refresh_state"), \
+                mock.patch.object(mini_player, "_forget_state"):
+            player._apply((json.dumps(second), "current"))
+            player._apply((json.dumps({**second, "position": 1.0}), "current"))
+
+        self.assertAlmostEqual(player._bar_value(), 1.0 / 194.0, places=4)
+        left, _right = player._strip_bar_span()
+        _x1, _y1, end, _y2 = player.strip_canvas.coords(player.strip_bar)
+        self.assertLess(end, left + 5)
 
     def test_a_position_rewind_resets_the_bar_even_without_a_new_id(self):
         player = self._player()
