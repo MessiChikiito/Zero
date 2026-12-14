@@ -669,7 +669,10 @@ quitar el foco. La **X** oculta la ventana —la música sigue sonando y el nave
 no aparece en la barra de tareas— y se vuelve a mostrar con esas órdenes o con
 **Abrir navegador de Zero…**. Para cerrarlo de verdad, detener la música y
 liberar WebView2, usa **Cerrar navegador de Zero**. Zero no carga el navegador al
-iniciar.
+iniciar. La barra superior tiene un campo de búsqueda: al pulsarlo se selecciona
+la dirección y, si escribes una consulta mientras estás en YouTube Music, busca
+directamente en YouTube Music (no en Google). La cabecera nativa de YouTube
+Music, con su propio buscador, queda visible debajo de esa barra.
 
 El navegador guarda cookies y sesión en `%LOCALAPPDATA%\Zero\browser-profile`.
 Inicia sesión una vez en YouTube Music con tu cuenta de Google y seguirá
@@ -685,19 +688,28 @@ ella mediante un degradado hacia el color real de la barra. Título y artista va
 centrados; a la derecha están canción anterior, reproducir/pausa, canción
 siguiente, aleatorio, «me gusta», **Copiar** el enlace y **⤢** para abrir la
 **PiP**. El fondo se pinta con los colores dominantes de la carátula y se mueve
-en bucle sin cortes; por defecto a la **frecuencia del monitor** (Monitor) y en
-un portátil con batería también baja a 30. Con la **reacción al sonido**
+en bucle sin cortes; por defecto usa la **frecuencia del monitor como techo**,
+con un tope de **60 fps** a velocidades bajas para que el bucle sea estable, y
+en un portátil con batería también baja a 30. Con la **reacción al sonido**
 activada, todos los patrones aceleran con el volumen y la tarjeta respira con la
 música. Todo se
 ajusta en **Configuración → Reproductor** (en dos columnas), activar la barra,
-ancho (420–1100 px, 620 por defecto), patrón (**54** entre ellos *Aurora*,
+ancho (420–1100 px, 620 por defecto), patrón (**74** entre ellos *Aurora*,
 *Estrellas*, *Ondas sonoras*, *Rejilla*, *Plasma*, *Hexágonos*, *Cintas*,
-*Espectro*, *Nodos*, *Rayos*, *Túnel de cuadros* y *Fijo*) con **vista previa
+*Espectro*, *Nodos*, *Triángulos*, *Rombos*, *Engranajes*, *Corazones* y *Fijo*) con **vista previa
 animada** del efecto elegido y **galería** aparte, animación (**Monitor**,
-**60 fps**, **30 fps**), velocidad con deslizador (0,2–3,0 ×) como el ancho y la
-transparencia, reacción al sonido, sensibilidad (0,2–3,0) y
-transparencia. Los efectos 2D (28 escenas: partículas, estrellas, pétalos,
-hexágonos, cubos, plasma, cintas, nodos, espectro, rayos, rejillas, anillos…)
+**60 fps**, **30 fps**), velocidad con deslizador (0,01–0,2 ×) como el ancho y la
+transparencia, reacción al sonido, sensibilidad (0,2–1,0) y
+transparencia. También puedes mantener la barra visible sobre apps a pantalla
+completa. En juegos con **fullscreen exclusivo** (por ejemplo, Resident Evil 6)
+Windows no permite superponer ventanas normales: pon el juego en **ventana sin
+bordes** o desactiva la opción de pantalla completa del juego. Mientras hay una
+app a pantalla completa, el ratón **atraviesa** la barra para que el juego no
+pierda el foco; para pulsarla, sal antes de pantalla completa. En ese modo la
+barra oculta los controles y se estrecha para dejar solo carátula, texto y
+progreso. Los efectos 2D (48 escenas: partículas, estrellas, triángulos, rombos,
+engranajes, corazones, pétalos, hexágonos, cubos, plasma, cintas, nodos,
+espectro, rayos, rejillas, anillos…)
 se dibujan con formas de verdad encima del degradado del
 álbum, no solo con cambios de color. También puedes cambiar el patrón y los fps con clic derecho en la
 
@@ -728,22 +740,22 @@ aparecer por separado, y se repintan en cuanto la tarjeta se reafirma. Todos los
 fondos (menos **Fijo**) son bucles cerrados: el último fotograma empalma con el
 primero sin saltos.
 
-El bucle reparte los fotogramas según la velocidad: a velocidad baja genera
-**más fotogramas** (hasta 120) y alarga el turno para que **siempre avance un
-fotograma por turno**. Antes, a poca velocidad se repetían fotogramas con esperas
-desiguales y el movimiento se veía a tirones; ahora el paso es uniforme y el
-ritmo sigue al sonido sin perder suavidad.
+El bucle dibuja **un fotograma por turno** a la frecuencia del monitor y la
+velocidad solo cambia **cuánto avanza la fase** en ese turno. La reacción al
+sonido se suma aparte, así que a velocidades bajas el fondo sigue respondiendo
+al volumen y no se ve a tirones. Sin canción el fondo va a la mitad de la
+velocidad configurada y no reacciona al audio de otros programas. La velocidad
+máxima efectiva es 1×.
 
 El título y el artista van **alineados a la izquierda**; si no caben en el ancho
-disponible, el carrusel va enseñando **un solo trozo** del texto con puntos
-suspensivos en el borde por el que corta (nunca hay dos copias del texto
-superpuestas), se detiene un momento al final y vuelve a empezar. La
-carátula se recorta en cuadrado desde el centro, así que nunca sale cortada. La
-línea de progreso de abajo usa los **colores del álbum**.
+disponible, el carrusel se desplaza **píxel a píxel** a unos 60 fps, con el
+carácter que entra asomando por la derecha, se detiene un momento al final y
+vuelve a empezar. La carátula se recorta en cuadrado desde el centro, así que
+nunca sale cortada. La línea de progreso de abajo usa los **colores del álbum**.
 
 ## Galería de efectos
 
-Los **54 efectos** (28 escenas de formas y 26 degradados en movimiento) se eligen
+Los **74 efectos** (48 escenas de formas y 26 degradados en movimiento) se eligen
 desde **Configuración → Reproductor**:
 
 - **Galería…** abre una ventana con una tarjeta por efecto y **vista previa
@@ -772,7 +784,8 @@ según el nivel: mudo, bajo, medio, alto): al pulsarlo sale una **tarjeta
 redondeada compacta** justo encima, con el altavoz en el color de acento, el
 raíl con la parte llena del color del álbum, el pomo claro y el porcentaje; se
 cierra al salir del deslizador y mueve el volumen real de YouTube Music, igual
-que el de la PiP.
+que el de la PiP. El último nivel se guarda y se reaplica al cambiar de pista
+o al reabrir el navegador, en vez de volver al 3 % de YouTube.
 
 Todos los símbolos de la barra y de la PiP salen del **mismo juego de iconos**
 y hay **tres combos** para elegir en **Configuración → Reproductor → Símbolos**
@@ -794,24 +807,23 @@ difuminada de lo que hay detrás (**cristal esmerilado**) y tiene su propio
 volumen real de YouTube Music. Todo eso se rehace al cambiar de canción.
 
 La sensibilidad del sonido se ajusta en **Configuración → Reproductor**
-(0,2–3,0): cuánto aceleran los patrones y cuánto respira la tarjeta con el
+(0,2–1,0): cuánto aceleran los patrones y cuánto respira la tarjeta con el
 volumen.
 
 Consumo medido con Zero completo en un monitor de 100 Hz y 12 núcleos, como
 porcentaje de **un** núcleo: el resto de Zero (escucha del micrófono, presencia
 de Discord, sondeo del navegador) ya ronda el 8 %, así que **Fijo** se queda en
-~8 % y **30 fps** en ~9 %; **60 fps** sube a ~11 % y a la frecuencia del
-monitor (el valor por defecto) ronda el 13 %. Con **dos** barras (un monitor
-cada una) animando a la frecuencia del monitor el total ronda **~12–13 %** y la
-RAM ~170 MB. El fondo se genera solo al cambiar de canción; mientras la barra
-está oculta (otra app a pantalla completa) la animación se detiene del todo.
+~8 % y **30 fps** en ~9 %; **60 fps** sube a ~11 %, que es el valor por defecto
+en pantallas rápidas. Con **dos** barras (un monitor cada una) animando a 60 fps
+el total ronda **~10–11 %** y la RAM ~170 MB. El fondo se genera solo al cambiar
+de canción; mientras la barra está oculta (otra app a pantalla completa) la
+animación se detiene del todo.
 
-El bucle se calcula para que **nunca repita fotograma** —un fotograma por turno,
-o dos como mucho cuando la música acelera— porque repetir fotogramas es justo lo
-que se ve a tirones. Con la velocidad por defecto (0,5×) eso da unos **55 fps**
-en un monitor de 100 Hz, también sin música: la fluidez no depende de que haya
-canción. Si quieres menos consumo, baja **Animación** a 30 fps en
-Configuración → Reproductor.
+El bucle dibuja **un fotograma por turno**; en monitores rápidos usa **60 fps
+estables** (o la frecuencia del monitor si es menor), sin repetir fotogramas; la
+velocidad (0,1× por defecto) solo cambia cuánto avanza la animación en cada
+turno. También sin música: la fluidez no depende de que haya canción. Si quieres
+menos consumo, baja **Animación** a 30 fps en Configuración → Reproductor.
 
 Tres recortes de gasto que se notan con varias barras abiertas: como los bordes
 del fotograma son siempre el degradado limpio, **los fundidos laterales se

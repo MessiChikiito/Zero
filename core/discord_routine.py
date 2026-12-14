@@ -98,12 +98,17 @@ def _share_screen_in_window(current_window, monitor_count, *, background, took_f
     def matches_button(button, labels):
         return name(button) in labels or any(name(child) in labels for child in button.children(control_type="Text"))
 
+    def supports_toggle(button):
+        try:
+            button.iface_toggle
+        except NoPatternInterfaceError:
+            return False
+        return True
+
     def share_button():
         named = [button for button in controls(discord, "Button") if matches_button(button, _SHARE_LABELS)]
-        if named:
-            return named[0] if len(named) == 1 else None
         # Chromium expone el texto de ayuda como hermano del botón sin nombre.
-        found = []
+        described = []
         for label in controls(discord, "Text"):
             if name(label) not in _SHARE_LABELS or label.element_info.element.CurrentAriaRole != "description":
                 continue
@@ -115,10 +120,18 @@ def _share_screen_in_window(current_window, monitor_count, *, background, took_f
                 if sibling.element_info == label.element_info:
                     if (previous is not None and previous.element_info.control_type == "Button"
                             and not name(previous) and previous.is_visible() and previous.is_enabled()):
-                        found.append(previous)
+                        described.append(previous)
                     break
                 previous = sibling
-        return found[0] if len(found) == 1 else None
+        if background:
+            # La barra de la llamada solo expone Invoke; el botón del panel de voz
+            # ofrece Toggle y abre el selector sin activar Discord.
+            candidates = [button for button in named + described if supports_toggle(button)]
+            if len(candidates) == 1:
+                return candidates[0]
+        if named:
+            return named[0] if len(named) == 1 else None
+        return described[0] if len(described) == 1 else None
 
     def stop_button(container):
         return next((button for button in controls(container, "Button") if name(button) in _STOP_STREAM), None)

@@ -17,6 +17,7 @@ from ctypes import wintypes
 _PER_MONITOR_V2 = -4
 _SPI_GETWORKAREA = 0x0030
 _MONITOR_DEFAULTTONEAREST = 2
+_DPI_EFFECTIVE = 0
 _GA_ROOT = 2
 _LOGPIXELSX = 88
 _GWL_EXSTYLE = -20
@@ -342,6 +343,34 @@ def monitor_rects() -> list[dict]:
         return [{"rect": (0, 0, 1920, 1080), "work": (0, 0, 1920, 1040), "primary": True}]
     found.sort(key=lambda item: (not item["primary"], item["rect"][0], item["rect"][1]))
     return found
+
+
+def monitor_dpi(index=0) -> int:
+    """DPI efectivo de un monitor (96 = 100 %); 96 por defecto si no se sabe."""
+    if os.name != "nt":
+        return 96
+    try:
+        rects = monitor_rects()
+        info = rects[index] if 0 <= index < len(rects) else rects[0]
+        left, top, right, bottom = info["rect"]
+        user32 = ctypes.windll.user32
+        user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+        user32.MonitorFromPoint.restype = wintypes.HMONITOR
+        handle = user32.MonitorFromPoint(
+            wintypes.POINT((left + right) // 2, (top + bottom) // 2), _MONITOR_DEFAULTTONEAREST)
+        if handle:
+            dpi = ctypes.c_uint()
+            dpi_y = ctypes.c_uint()
+            getter = ctypes.windll.shcore.GetDpiForMonitor
+            getter.argtypes = (wintypes.HMONITOR, ctypes.c_int,
+                               ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint))
+            getter.restype = ctypes.c_long
+            if (getter(handle, _DPI_EFFECTIVE, ctypes.byref(dpi),
+                       ctypes.byref(dpi_y)) == 0) and dpi.value >= 48:
+                return int(dpi.value)
+    except (AttributeError, OSError, TypeError):
+        pass
+    return 96
 
 
 def monitor_geometry(window=None) -> tuple[int, int, int, int]:

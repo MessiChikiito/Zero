@@ -61,6 +61,52 @@ class DiscordScreenShareTests(unittest.TestCase):
         primary.iface_invoke.Invoke.assert_called_once()
         secondary.iface_invoke.Invoke.assert_not_called()
 
+    def test_background_prefers_the_panel_toggle_over_the_call_bar_button(self):
+        from pywinauto.uia_defines import NoPatternInterfaceError
+
+        from core import discord_routine as routine
+
+        class _InvokeOnlyButton(mock.Mock):
+            @property
+            def iface_toggle(self):
+                raise NoPatternInterfaceError()
+
+        call_bar = _InvokeOnlyButton(
+            window_text=mock.Mock(return_value="Compartir pantalla"),
+            element_info=SimpleNamespace(control_type="Button",
+                                         element=SimpleNamespace(CurrentAriaRole="")),
+            is_visible=mock.Mock(return_value=True),
+            is_enabled=mock.Mock(return_value=True),
+            children=mock.Mock(return_value=[]),
+        )
+        share = self._discord_control("Button")
+        share.iface_toggle.CurrentToggleState = 0
+        label = self._discord_control("Text", "Compartir pantalla", aria_role="description")
+        label.parent.return_value.children.return_value = [share, label]
+
+        tab = self._discord_control("TabItem", "Pantalla completa")
+        dialog = self._discord_control("Window")
+        tab.parent.return_value = dialog
+        primary = self._discord_control("Button", "Pantalla 1")
+        dialog.descendants.return_value = [primary]
+
+        window = self._discord_control("Window")
+        window.descendants.side_effect = lambda *, control_type: {
+            "Button": [call_bar, share],
+            "Text": [label],
+            "TabItem": [tab] if share.iface_toggle.Toggle.called else [],
+        }[control_type]
+        live = self._discord_control("Window")
+        live.descendants.return_value = [self._discord_control("Button", "Dejar de transmitir")]
+        current_window = mock.Mock(side_effect=[window, live])
+        with mock.patch.object(routine.autonomy, "stopped", return_value=False):
+            _, status = routine._share_screen_in_window(
+                current_window, 1, background=True, took_focus=lambda: False,
+            )
+        self.assertEqual(status, "verified")
+        share.iface_toggle.Toggle.assert_called_once()
+        call_bar.iface_invoke.Invoke.assert_not_called()
+
     def test_aborts_before_starting_if_discord_activates(self):
         from core import discord_routine as routine
 

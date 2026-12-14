@@ -308,6 +308,13 @@ _PATTERN_TITLES = {
     "hexagonos": "Hexágonos", "plasma": "Plasma", "destellos": "Destellos",
     "cintas": "Cintas", "rayos": "Rayos", "cubos": "Cubos", "espectro": "Espectro",
     "tunel_cuadros": "Túnel de cuadros", "nodos": "Nodos",
+    "triangulos": "Triángulos", "rombos": "Rombos", "hexagonos_huecos": "Hexágonos huecos",
+    "estrellas_forma": "Estrellas de formas", "cruces": "Cruces", "engranajes": "Engranajes",
+    "arcos": "Arcos", "espirales": "Espirales", "cuadrados_huecos": "Cuadrados huecos",
+    "pentagonos": "Pentágonos", "octogonos": "Octógonos", "flechas": "Flechas",
+    "zigzag": "Zigzag", "corazones": "Corazones", "hojas": "Hojas",
+    "ondas_cuadradas": "Ondas cuadradas", "ladrillos": "Ladrillos", "mosaico": "Mosaico",
+    "piramides": "Pirámides", "orbes": "Orbes",
     "aurora": "Aurora", "onda": "Onda", "barrido": "Barrido", "pulso": "Pulso",
     "diagonal": "Diagonal", "latido": "Latido", "marea": "Marea", "cometa": "Cometa",
     "destello": "Destello", "espiral": "Espiral", "rebote": "Rebote", "olas": "Olas",
@@ -362,7 +369,7 @@ _FPS_KEYS = tuple(_FPS_TITLES)
 _FPS_KEYS_BY_TITLE = {title: key for key, title in _FPS_TITLES.items()}
 PREVIEW_WIDTH, PREVIEW_HEIGHT = 430, 52
 PREVIEW_MS = 55
-PREVIEW_COUNT = 60
+PREVIEW_FRAME_MS = 16
 _PREVIEW_PALETTE = [(150, 60, 90), (40, 110, 170), (220, 160, 60)]
 
 
@@ -1555,6 +1562,9 @@ class SettingsWindow:
         from core.app_settings import mini_player_pattern, mini_player_reactive
         from core.app_settings import mini_player_icons
         from core.app_settings import mini_player_speed, mini_player_width, save_settings
+        from core.app_settings import mini_player_text_scale, mini_player_text_speed
+        from core.app_settings import mini_player_pip_scale, mini_player_rounded
+        from core.app_settings import mini_player_over_fullscreen
         from core.ui_layout import monitor_rects
 
         columns = ttk.Frame(panel)
@@ -1625,9 +1635,9 @@ class SettingsWindow:
         speed_row.pack(fill="x", anchor="w", pady=(6, 0))
         ttk.Label(speed_row, text="Velocidad", width=13).pack(side="left")
         self.player_speed = tk.DoubleVar(master=panel, value=mini_player_speed())
-        ttk.Scale(speed_row, from_=0.2, to=3.0, value=self.player_speed.get(),
+        ttk.Scale(speed_row, from_=0.01, to=0.2, value=self.player_speed.get(),
                   style="Zero.Horizontal.TScale",
-                  command=lambda value: self.player_speed.set(round(float(value), 1))).pack(
+                  command=lambda value: self.player_speed.set(round(float(value), 2))).pack(
             side="left", fill="x", expand=True,
         )
         ttk.Label(speed_row, textvariable=self.player_speed, width=5, anchor="e").pack(side="left")
@@ -1635,26 +1645,60 @@ class SettingsWindow:
         ttk.Button(body, text="Guardar velocidad", command=self._save_player_speed).pack(
             anchor="w", pady=(6, 0))
 
+        text_row = ttk.Frame(body)
+        text_row.pack(fill="x", anchor="w", pady=(10, 0))
+        ttk.Label(text_row, text="Texto", width=13).pack(side="left")
+        text_body = ttk.Frame(text_row)
+        text_body.pack(side="left", fill="x", expand=True)
+        speed_line = ttk.Frame(text_body)
+        speed_line.pack(fill="x")
+        ttk.Label(speed_line, text="Velocidad", width=9).pack(side="left")
+        self.text_speed = tk.IntVar(master=panel, value=mini_player_text_speed())
+        ttk.Scale(speed_line, from_=25, to=200, value=self.text_speed.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.text_speed.set(int(round(float(value))))).pack(
+            side="left", fill="x", expand=True)
+        ttk.Label(speed_line, textvariable=self.text_speed, width=4, anchor="e").pack(side="left")
+        ttk.Label(speed_line, text="%").pack(side="left")
+        size_line = ttk.Frame(text_body)
+        size_line.pack(fill="x", pady=(4, 0))
+        ttk.Label(size_line, text="Tamaño", width=9).pack(side="left")
+        self.text_scale = tk.IntVar(master=panel, value=mini_player_text_scale())
+        ttk.Scale(size_line, from_=60, to=180, value=self.text_scale.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.text_scale.set(int(round(float(value))))).pack(
+            side="left", fill="x", expand=True)
+        ttk.Label(size_line, textvariable=self.text_scale, width=4, anchor="e").pack(side="left")
+        ttk.Label(size_line, text="%").pack(side="left")
+        ttk.Button(body, text="Guardar texto", command=self._save_player_text).pack(
+            anchor="w", pady=(6, 0))
+
+        # El título va en su propia línea: con la columna de texto se recortaba
+        # («Vista previa · 0,2» cuando el factor tiene decimales).
         preview_row = ttk.Frame(body)
         preview_row.pack(fill="x", anchor="w", pady=(10, 0))
         self._preview_caption = tk.StringVar(value="Vista previa")
-        ttk.Label(preview_row, textvariable=self._preview_caption, width=13).pack(
-            side="left", anchor="n")
+        ttk.Label(preview_row, textvariable=self._preview_caption).pack(anchor="w")
+        # Sin canto: la muestra se ve como una pieza del reproductor.
         self.preview = tk.Canvas(preview_row, width=PREVIEW_WIDTH, height=PREVIEW_HEIGHT,
-                                 bg=PANEL, highlightthickness=1, bd=0, highlightbackground=BORDER)
-        self.preview.pack(side="left")
+                                 bg=PANEL, highlightthickness=0, bd=0)
+        self.preview.pack(anchor="w", pady=(4, 0))
         self._preview_item = self.preview.create_image(0, 0, anchor="nw")
-        self._preview_frames = []
+        self._preview_scene = None
+        self._preview_ready = False
         self._preview_phase = 0.0
         self._preview_stamp = None
         self._preview_job = None
         self._preview_queue = queue.Queue()
         self._preview_photo = None
+        self._preview_mask = None
         self._refresh_preview()
         self._preview_tick()
 
         body = self._section(right, "Tamaño",
-                             "Ancho de la barra del monitor que estás editando.", first=True)
+                             "Ancho de la barra del monitor que estás editando. "
+                             "«Redondear» cambia los degradados laterales por "
+                             "esquinas redondeadas.", first=True)
         width_row = ttk.Frame(body)
         width_row.pack(fill="x", anchor="w")
         self.player_width = tk.IntVar(master=panel, value=mini_player_width(0))
@@ -1667,6 +1711,49 @@ class SettingsWindow:
         ttk.Label(width_row, text="px").pack(side="left")
         ttk.Button(body, text="Guardar ancho", command=self._save_player_width).pack(
             anchor="w", pady=(8, 0))
+
+        # Posición horizontal: cuánto se separa del borde del monitor.
+        x_row = ttk.Frame(body)
+        x_row.pack(fill="x", anchor="w", pady=(10, 0))
+        ttk.Label(x_row, text="Posición X", width=13).pack(side="left")
+        self.player_x = tk.IntVar(master=panel, value=self._player_x_value())
+        ttk.Scale(x_row, from_=0, to=1800, value=self.player_x.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.player_x.set(int(round(float(value)) / 2) * 2)).pack(
+            side="left", fill="x", expand=True)
+        ttk.Label(x_row, textvariable=self.player_x, width=5, anchor="e").pack(side="left")
+        ttk.Label(x_row, text="px").pack(side="left")
+        x_buttons = ttk.Frame(body)
+        x_buttons.pack(fill="x", anchor="w", pady=(6, 0))
+        ttk.Button(x_buttons, text="Guardar posición",
+                   command=self._save_player_x).pack(side="left")
+        ttk.Button(x_buttons, text="Automática",
+                   command=self._reset_player_x).pack(side="left", padx=(6, 0))
+
+        pip_row = ttk.Frame(body)
+        pip_row.pack(fill="x", anchor="w", pady=(10, 0))
+        ttk.Label(pip_row, text="Ventana PiP", width=13).pack(side="left")
+        self.pip_scale = tk.IntVar(master=panel, value=mini_player_pip_scale())
+        ttk.Scale(pip_row, from_=60, to=160, value=self.pip_scale.get(),
+                  style="Zero.Horizontal.TScale",
+                  command=lambda value: self.pip_scale.set(int(round(float(value))))).pack(
+            side="left", fill="x", expand=True)
+        ttk.Label(pip_row, textvariable=self.pip_scale, width=4, anchor="e").pack(side="left")
+        ttk.Label(pip_row, text="%").pack(side="left")
+        ttk.Button(body, text="Guardar tamaño del PiP", command=self._save_pip_scale).pack(
+            anchor="w", pady=(6, 0))
+
+        # Forma de la barra: esquinas redondeadas en vez de degradados laterales.
+        self.pip_rounded = tk.BooleanVar(master=panel, value=mini_player_rounded())
+        ttk.Checkbutton(body, text="Redondear la barra", variable=self.pip_rounded,
+                        command=self._save_player_rounded).pack(anchor="w", pady=(8, 0))
+        self.player_over_fullscreen = tk.BooleanVar(
+            master=panel, value=mini_player_over_fullscreen())
+        ttk.Checkbutton(body, text="Mostrar la barra sobre apps a pantalla completa",
+                        variable=self.player_over_fullscreen,
+                        command=self._save_player_over_fullscreen).pack(anchor="w", pady=(4, 0))
+        ttk.Label(body, text="Fullscreen exclusivo: usa ventana sin bordes (p. ej. RE6).").pack(
+            anchor="w", pady=(2, 0))
 
         body = self._section(right, "Símbolos",
                              "Juego de iconos de la barra y de la PiP; se cambia al "
@@ -1693,7 +1780,7 @@ class SettingsWindow:
         gain_row.pack(fill="x", anchor="w", pady=(6, 0))
         ttk.Label(gain_row, text="Sensibilidad", width=13).pack(side="left")
         self.player_gain = tk.DoubleVar(master=panel, value=mini_player_audio_gain())
-        ttk.Scale(gain_row, from_=0.2, to=3.0, value=self.player_gain.get(),
+        ttk.Scale(gain_row, from_=0.2, to=1.0, value=self.player_gain.get(),
                   style="Zero.Horizontal.TScale",
                   command=lambda value: self.player_gain.set(round(float(value), 1))).pack(
             side="left", fill="x", expand=True,
@@ -1867,33 +1954,104 @@ class SettingsWindow:
     def _save_player_speed(self):
         from core.app_settings import save_settings
 
-        speed = round(float(self.player_speed.get()), 1)
+        speed = round(float(self.player_speed.get()), 2)
         try:
             save_settings({"mini_player_speed": speed})
         except (OSError, ValueError) as exc:
             self.status.set(str(exc))
             return
-        self.status.set(f"Velocidad del fondo en ×{speed:.1f}.")
+        self.status.set(f"Velocidad del fondo en ×{speed:g}.")
+
+    def _save_player_text(self):
+        from core.app_settings import save_settings
+
+        try:
+            save_settings({"mini_player_text_speed": int(self.text_speed.get()),
+                           "mini_player_text_scale": int(self.text_scale.get())})
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Texto al {self.text_speed.get()} % de velocidad y "
+                        f"{self.text_scale.get()} % de tamaño.")
+
+    def _save_pip_scale(self):
+        from core.app_settings import save_settings
+
+        try:
+            save_settings({"mini_player_pip_scale": int(self.pip_scale.get())})
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Ventana PiP al {self.pip_scale.get()} %.")
+
+    def _save_player_rounded(self):
+        from core.app_settings import save_settings
+
+        wanted = bool(self.pip_rounded.get())
+        try:
+            save_settings({"mini_player_rounded": wanted})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set("Barra con esquinas redondeadas." if wanted
+                        else "Barra con los degradados de siempre.")
+
+    def _save_player_over_fullscreen(self):
+        from core.app_settings import save_settings
+
+        wanted = bool(self.player_over_fullscreen.get())
+        try:
+            save_settings({"mini_player_over_fullscreen": wanted})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set("La barra se mantendrá sobre apps a pantalla completa." if wanted
+                        else "La barra se ocultará con apps a pantalla completa.")
+
+    def _player_x_value(self):
+        """Valor del deslizador: el guardado o el automático de un monitor normal."""
+        from core.app_settings import mini_player_x
+
+        saved = mini_player_x()
+        return saved if saved >= 0 else 96
+
+    def _save_player_x(self):
+        from core.app_settings import save_settings
+
+        try:
+            save_settings({"mini_player_x": int(self.player_x.get())})
+        except (OSError, ValueError) as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set(f"Barra a {self.player_x.get()} px del borde del monitor.")
+
+    def _reset_player_x(self):
+        from core.app_settings import save_settings
+
+        try:
+            save_settings({"mini_player_x": -1})
+        except OSError as exc:
+            self.status.set(str(exc))
+            return
+        self.player_x.set(self._player_x_value())
+        self.status.set("Posición automática: la barra deja sitio a su degradado.")
 
     # ------------------------------------------------------- vista previa ---
     def _preview_speed(self):
         try:
-            speed = max(0.2, min(3.0, float(self.player_speed.get())))
+            speed = max(0.01, min(0.2, float(self.player_speed.get())))
         except (tk.TclError, ValueError):
             speed = 1.0
         caption = getattr(self, "_preview_caption", None)
         if caption is not None:
-            texto = f"Vista previa · {speed:g}×"
-            if self.player_reactive.get():
-                texto += " ♪"
             try:
-                caption.set(texto)
+                caption.set(f"Vista previa · {speed:g}×")
             except tk.TclError:
                 pass
         return speed
 
     def _refresh_preview(self):
-        """Prepara los fotogramas del patrón elegido para la animación de prueba."""
+        """Prepara la misma escena que dibuja la barra, para la prueba."""
         from core import album_backdrop
 
         pattern = _PATTERN_KEYS_BY_TITLE.get(self.player_pattern.get(), "aurora")
@@ -1901,13 +2059,29 @@ class SettingsWindow:
         if stamp == self._preview_stamp:
             return
         self._preview_stamp = stamp
+        self._preview_pattern = pattern
+        self._preview_ready = False
+        self._preview_scene = None
 
         def work():
-            frames = album_backdrop.frames(_PREVIEW_PALETTE, (PREVIEW_WIDTH, PREVIEW_HEIGHT),
-                                           pattern, count=PREVIEW_COUNT, edge=(28, 28, 28))
-            self._preview_queue.put((stamp, frames))
+            scene = album_backdrop.scene(_PREVIEW_PALETTE, (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+                                         pattern, 0.0, False)
+            self._preview_queue.put((stamp, scene))
 
         threading.Thread(target=work, daemon=True, name="zero-preview").start()
+
+    def _preview_image(self, phase):
+        """Fotograma de la escena real; si el patrón es degradado, se pinta igual."""
+        from core import album_backdrop
+
+        try:
+            if self._preview_scene is not None:
+                return self._preview_scene.frame(phase)
+            return album_backdrop.frame_image(
+                _PREVIEW_PALETTE, (PREVIEW_WIDTH, PREVIEW_HEIGHT), phase,
+                getattr(self, "_preview_pattern", "aurora"), (28, 28, 28))
+        except Exception:
+            return None
 
     def _stop_preview(self):
         job, self._preview_job = getattr(self, "_preview_job", None), None
@@ -1918,41 +2092,61 @@ class SettingsWindow:
         except tk.TclError:
             pass
 
-    def _preview_tick(self):
+    def _render_preview(self, frame):
+        """Redondea la muestra: se ve como una pieza del reproductor, sin canto."""
+        from PIL import Image, ImageDraw
+
+        width, height = frame.size
+        radius = max(3, height // 4)
+        if self._preview_mask is None or self._preview_mask.size != (width, height):
+            mask = Image.new("L", (width, height), 0)
+            ImageDraw.Draw(mask).rounded_rectangle(
+                (0, 0, width - 1, height - 1), radius=radius, fill=255)
+            self._preview_mask = mask
+            self._preview_photo = None
+        text = str(PANEL).lstrip("#")
+        background = tuple(int(text[index:index + 2], 16) for index in (0, 2, 4))
+        card = Image.new("RGB", (width, height), background)
+        card.paste(frame.convert("RGB"), (0, 0), self._preview_mask)
+        return card
+
+    def _paint_preview(self, image):
         from PIL import ImageTk
 
+        if self._preview_photo is None:
+            self._preview_photo = ImageTk.PhotoImage(image, master=self.preview)
+            self.preview.itemconfigure(self._preview_item, image=self._preview_photo)
+        else:
+            self._preview_photo.paste(image)
+
+    def _preview_tick(self):
         # Si ya había un turno pendiente (llamada manual o doble planificación),
         # se cancela para no dejar temporizadores huérfanos.
         self._stop_preview()
         try:
             if not self.window.winfo_exists():
                 return
-            stamp, frames = None, None
+            stamp, scene = None, None
             while True:
                 try:
-                    stamp, frames = self._preview_queue.get_nowait()
+                    stamp, scene = self._preview_queue.get_nowait()
                 except queue.Empty:
                     break
-            if frames is not None and stamp == self._preview_stamp:
-                self._preview_frames = [ImageTk.PhotoImage(frame, master=self.preview)
-                                        for frame in frames]
+            if stamp == self._preview_stamp:
+                self._preview_scene = scene
                 self._preview_phase = 0.0
-            if self._preview_frames:
-                total = len(self._preview_frames)
-                speed = self._preview_speed()
-                if self.player_reactive.get():
-                    # Latido de prueba: enseña cómo responde el patrón al sonido.
-                    beat = 0.5 + 0.5 * math.sin(time.time() * 2.4)
-                    speed *= 0.7 + 0.9 * beat
-                # Un fotograma por turno: a poca velocidad el turno es más largo y
-                # la animación sigue viéndose fluida (nada de fotogramas repetidos).
-                interval = int(round(min(200.0, max(12.0, 1000.0 / (total * speed)))))
-                self._preview_phase = (self._preview_phase + speed * interval / 1000.0) % 1.0
-                index = int(self._preview_phase * total) % total
-                self.preview.itemconfigure(self._preview_item, image=self._preview_frames[index])
-                self._preview_job = self.window.after(interval, self._preview_tick)
+                self._preview_photo = None
+                self._preview_ready = True
+            if not self._preview_ready:
+                self._preview_job = self.window.after(PREVIEW_MS, self._preview_tick)
                 return
-            self._preview_job = self.window.after(PREVIEW_MS, self._preview_tick)
+            speed = self._preview_speed()
+            interval = PREVIEW_FRAME_MS
+            self._preview_phase = (self._preview_phase + speed * interval / 1000.0) % 1.0
+            frame = self._preview_image(self._preview_phase)
+            if frame is not None:
+                self._paint_preview(self._render_preview(frame))
+            self._preview_job = self.window.after(interval, self._preview_tick)
         except tk.TclError:
             return
 
@@ -7106,8 +7300,18 @@ def run_overlay(background, open_requested=None, calibration_requested=None, tas
 
         messagebox.showerror("ZERO", f"No se pudo iniciar el overlay:\n{exc}")
         raise
-    chat.sync_discord_presence()
-    chat.sync_mini_player()
+
+    def start_after_first_paint():
+        try:
+            if not root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        chat.sync_discord_presence()
+        chat.sync_mini_player()
+
+    # El mini reproductor cuesta ~0,4-0,9 s por monitor: primero pinta el chat.
+    root.after(150, start_after_first_paint)
     if calibrate:
         chat._show_voice_calibration()
     if edit_tas:

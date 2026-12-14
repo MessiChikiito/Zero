@@ -88,27 +88,84 @@ class AppSettingsTests(unittest.TestCase):
     def test_mini_player_backdrop_options_are_validated(self):
         self.assertEqual(app_settings.mini_player_pattern(), "particulas")
         self.assertEqual(app_settings.mini_player_fps(), 0)
-        self.assertEqual(app_settings.mini_player_speed(), 0.5)
+        self.assertEqual(app_settings.mini_player_speed(), 0.1)
         self.assertEqual(app_settings.mini_player_width(), 620)
         self.assertTrue(app_settings.mini_player_reactive())
         self.assertAlmostEqual(app_settings.mini_player_audio_gain(), 1.0)
+        app_settings.save_settings({"mini_player_audio_gain": 3.0})
+        self.assertAlmostEqual(app_settings.mini_player_audio_gain(), 1.0)
+        app_settings.save_settings({"mini_player_audio_gain": 0.5})
+        self.assertAlmostEqual(app_settings.mini_player_audio_gain(), 0.5)
         self.assertIn("cometa", app_settings._MINI_PATTERNS)
         app_settings.save_settings({"mini_player_pattern": "onda", "mini_player_fps": 60,
-                                    "mini_player_speed": 2.0, "mini_player_width": 780,
+                                    "mini_player_speed": 0.15, "mini_player_width": 780,
                                     "mini_player_reactive": False})
         self.assertEqual(app_settings.mini_player_pattern(), "onda")
         self.assertEqual(app_settings.mini_player_fps(), 60)
-        self.assertEqual(app_settings.mini_player_speed(), 2.0)
+        self.assertEqual(app_settings.mini_player_speed(), 0.15)
         self.assertEqual(app_settings.mini_player_width(), 780)
         self.assertFalse(app_settings.mini_player_reactive())
         app_settings.save_settings({"mini_player_width": 2000})
         self.assertEqual(app_settings.mini_player_width(), 620)
-        self.path.write_text(json.dumps({"mini_player_pattern": "fuego", "mini_player_fps": 7,
+        self.path.write_text(json.dumps({"mini_player_pattern": "inventado", "mini_player_fps": 7,
                                          "mini_player_speed": 9}),
                              encoding="utf-8")
         self.assertEqual(app_settings.mini_player_pattern(), "particulas")
         self.assertEqual(app_settings.mini_player_fps(), 0)
-        self.assertEqual(app_settings.mini_player_speed(), 3.0)
+        self.assertEqual(app_settings.mini_player_speed(), 0.2)
+        app_settings.save_settings({"mini_player_speed": 0.05})
+        self.assertEqual(app_settings.mini_player_speed(), 0.05)
+        app_settings.save_settings({"mini_player_speed": 0})
+        self.assertEqual(app_settings.mini_player_speed(), 0.01)
+
+    def test_mini_player_text_options_are_validated(self):
+        self.assertEqual(app_settings.mini_player_text_speed(), 75)
+        self.assertEqual(app_settings.mini_player_text_scale(), 100)
+
+        app_settings.save_settings({"mini_player_text_speed": 120,
+                                    "mini_player_text_scale": 130})
+        self.assertEqual(app_settings.mini_player_text_speed(), 120)
+        self.assertEqual(app_settings.mini_player_text_scale(), 130)
+
+        self.path.write_text(json.dumps({"mini_player_text_speed": "mucho",
+                                         "mini_player_text_scale": 400}),
+                             encoding="utf-8")
+        self.assertEqual(app_settings.mini_player_text_speed(), 75)
+        self.assertEqual(app_settings.mini_player_text_scale(), 100)
+
+    def test_rounded_bar_setting_is_a_switch(self):
+        self.assertFalse(app_settings.mini_player_rounded())
+
+        app_settings.save_settings({"mini_player_rounded": True})
+        self.assertTrue(app_settings.mini_player_rounded())
+        app_settings.save_settings({"mini_player_rounded": False})
+        self.assertFalse(app_settings.mini_player_rounded())
+
+        self.path.write_text(json.dumps({"mini_player_rounded": "sí"}), encoding="utf-8")
+        self.assertFalse(app_settings.mini_player_rounded())
+
+    def test_over_fullscreen_setting_is_a_switch(self):
+        self.assertFalse(app_settings.mini_player_over_fullscreen())
+
+        app_settings.save_settings({"mini_player_over_fullscreen": True})
+        self.assertTrue(app_settings.mini_player_over_fullscreen())
+        app_settings.save_settings({"mini_player_over_fullscreen": False})
+        self.assertFalse(app_settings.mini_player_over_fullscreen())
+
+        self.path.write_text(json.dumps({"mini_player_over_fullscreen": "sí"}),
+                             encoding="utf-8")
+        self.assertFalse(app_settings.mini_player_over_fullscreen())
+
+    def test_bar_x_position_is_validated(self):
+        self.assertEqual(app_settings.mini_player_x(), -1)
+
+        app_settings.save_settings({"mini_player_x": 320})
+        self.assertEqual(app_settings.mini_player_x(), 320)
+        app_settings.save_settings({"mini_player_x": -1})
+        self.assertEqual(app_settings.mini_player_x(), -1)
+
+        self.path.write_text(json.dumps({"mini_player_x": "izquierda"}), encoding="utf-8")
+        self.assertEqual(app_settings.mini_player_x(), -1)
 
     def test_window_geometry_keeps_only_known_windows_and_valid_rects(self):
         self.assertIsNone(app_settings.window_geometry("settings"))
