@@ -804,6 +804,9 @@ class MiniPlayerWindowTests(unittest.TestCase):
 
     def test_strip_hides_while_another_app_is_fullscreen(self):
         player = self._player()
+        # Sin la superposición activada: es la opción que el usuario puede
+        # desmarcar; por defecto la barra sí se superpone.
+        app_settings.save_settings({"mini_player_over_fullscreen": False})
         with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=True):
             player._update_visibility()
             self.assertFalse(player._strip_shown)

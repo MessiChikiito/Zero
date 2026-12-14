@@ -145,16 +145,18 @@ class AppSettingsTests(unittest.TestCase):
         self.assertFalse(app_settings.mini_player_rounded())
 
     def test_over_fullscreen_setting_is_a_switch(self):
-        self.assertFalse(app_settings.mini_player_over_fullscreen())
-
-        app_settings.save_settings({"mini_player_over_fullscreen": True})
+        # Por defecto la barra se superpone: es lo que espera quien lo activa
+        # para jugar, y una copia de ajustes antigua no debe apagarlo.
         self.assertTrue(app_settings.mini_player_over_fullscreen())
+
         app_settings.save_settings({"mini_player_over_fullscreen": False})
         self.assertFalse(app_settings.mini_player_over_fullscreen())
+        app_settings.save_settings({"mini_player_over_fullscreen": True})
+        self.assertTrue(app_settings.mini_player_over_fullscreen())
 
         self.path.write_text(json.dumps({"mini_player_over_fullscreen": "sí"}),
                              encoding="utf-8")
-        self.assertFalse(app_settings.mini_player_over_fullscreen())
+        self.assertTrue(app_settings.mini_player_over_fullscreen())
 
     def test_bar_x_position_is_validated(self):
         self.assertEqual(app_settings.mini_player_x(), -1)

@@ -29,7 +29,7 @@ _DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE, "voice_hud": asd
              "mini_player_patterns": {}, "mini_player_widths": {},
              "mini_player_text_speed": 75, "mini_player_text_scale": 100,
              "mini_player_pip_scale": 100, "mini_player_rounded": False,
-             "mini_player_over_fullscreen": False,
+             "mini_player_over_fullscreen": True,
              "mini_player_x": -1,
              "mini_player_icons": "fluent"}
 _MINI_OPACITY_RANGE = (40, 100)
@@ -403,7 +403,9 @@ def mini_player_rounded() -> bool:
 
 def mini_player_over_fullscreen() -> bool:
     """La barra sigue visible aunque haya una app a pantalla completa delante."""
-    return bool(read_settings().get("mini_player_over_fullscreen", False))
+    default = _DEFAULTS["mini_player_over_fullscreen"]
+    value = read_settings().get("mini_player_over_fullscreen", default)
+    return value if type(value) is bool else default
 
 
 def mini_player_x() -> int:

@@ -700,8 +700,8 @@ ancho (420–1100 px, 620 por defecto), patrón (**74** entre ellos *Aurora*,
 animada** del efecto elegido y **galería** aparte, animación (**Monitor**,
 **60 fps**, **30 fps**), velocidad con deslizador (0,01–0,2 ×) como el ancho y la
 transparencia, reacción al sonido, sensibilidad (0,2–1,0) y
-transparencia. También puedes mantener la barra visible sobre apps a pantalla
-completa. En juegos con **fullscreen exclusivo** (por ejemplo, Resident Evil 6)
+**Mostrar la barra sobre apps a pantalla completa** (activado de fábrica).
+En juegos con **fullscreen exclusivo** (por ejemplo, Resident Evil 6)
 Windows no permite superponer ventanas normales: pon el juego en **ventana sin
 bordes** o desactiva la opción de pantalla completa del juego. Mientras hay una
 app a pantalla completa, el ratón **atraviesa** la barra para que el juego no
