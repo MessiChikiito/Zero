@@ -96,7 +96,7 @@ def attach_toolbar(window, music_url, navigation_url):
 
     def navigate(value):
         try:
-            url = navigation_url(value)
+            url = navigation_url(value, music="music.youtube.com" in current_url())
         except ValueError as exc:
             tip.Show(str(exc), address, 0, address.Height + px(6), 2800)
             address.Focus()
@@ -135,6 +135,12 @@ def attach_toolbar(window, music_url, navigation_url):
 
     def layout(*_):
         bar.Height = px(64)
+        # La WebView2 es un control Fill: si se queda así, la barra la tapa y
+        # oculta la cabecera de YouTube Music (incluido su buscador). Se le da
+        # el área que queda debajo de la barra.
+        view.Dock = getattr(DockStyle, "None")
+        view.SetBounds(0, bar.Height, form.ClientSize.Width,
+                       max(0, form.ClientSize.Height - bar.Height))
         y = px(12)
         row_height = px(40)
         for index, control in enumerate((back, forward, refresh)):
@@ -178,12 +184,14 @@ def attach_toolbar(window, music_url, navigation_url):
 
     address.GotFocus += lambda *_: field.Invalidate()
     address.LostFocus += lambda *_: field.Invalidate()
-    field.Click += lambda *_: focus_address(False)
+    address.Click += lambda *_: address.SelectAll()
+    field.Click += lambda *_: focus_address(True)
     field.Paint += paint_field
     view.SourceChanged += update_navigation
     view.NavigationStarting += navigation_started
     view.NavigationCompleted += navigation_finished
     bar.Resize += layout
+    form.ClientSizeChanged += layout
     form.KeyPreview = True
     form.KeyDown += handle_keys
     view.KeyDown += handle_keys
@@ -197,4 +205,5 @@ def attach_toolbar(window, music_url, navigation_url):
 
     send_message = ctypes.windll.user32.SendMessageW
     send_message.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_wchar_p)
-    send_message(address.Handle.ToInt64(), 0x1501, 1, "Busca o escribe una dirección")
+    send_message(address.Handle.ToInt64(), 0x1501, 1,
+                 "Busca en YouTube Music o escribe una dirección")

@@ -41,8 +41,8 @@ class PatternGalleryTests(unittest.TestCase):
         self.gallery._apply_filter()
 
         visibles = {key for key, card in self.gallery._cards.items() if card["frame"].winfo_manager()}
-        self.assertEqual(visibles, {"onda", "ondas_sonoras"})
-        self.assertIn("2 de", self.gallery._count.cget("text"))
+        self.assertEqual(visibles, {"onda", "ondas_sonoras", "ondas_cuadradas"})
+        self.assertIn("3 de", self.gallery._count.cget("text"))
 
     def test_thumbnails_arrive_for_every_pattern(self):
         self.gallery.open()
@@ -68,6 +68,13 @@ class GalleryEntryPointTests(unittest.TestCase):
         self.assertGreaterEqual(len(effects.SCENES), 25)
         for key in effects.SCENES:
             self.assertIn(key, album_backdrop.PATTERNS)
+
+    def test_every_gallery_pattern_can_be_selected_in_settings(self):
+        import zero_chat
+
+        for key in album_backdrop.PATTERNS:
+            self.assertIn(key, zero_chat._PATTERN_TITLES)
+            self.assertIn(zero_chat._PATTERN_TITLES[key], zero_chat._PATTERN_KEYS_BY_TITLE)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -20,22 +21,53 @@ from io import BytesIO
 from tkinter import font as tkfont
 
 import httpx
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageTk
 
 from core import album_backdrop, app_settings, layered_window, ui_layout, ui_theme
 from core.window_state import remember
 
 STRIP_HEIGHT = 48
 STRIP_WIDTH = 620
-PIP_WIDTH, PIP_HEIGHT = 360, 122
+PIP_WIDTH, PIP_HEIGHT = 360, 170
 POLL_MS = 700
-GUARD_MS = 16
+# Volumen: se manda el último nivel sin esperar al navegador, con un mínimo
+# entre envíos para no inundar el canal y una tregua para que la lectura del
+# estado (que llega con retraso) no devuelva el deslizador atrás.
+VOLUME_MIN_INTERVAL = 0.03
+VOLUME_GRACE = 0.9
+GUARD_MS = 50
 ALPHA_MS = 140
-IDLE_MS = 16
-# Tope de fotogramas por bucle: más sería memoria (cada uno ocupa su copia de Tk).
-FRAME_CAP = 140
+IDLE_SPEED_FACTOR = 0.5
+AUDIO_SPEED_FLOOR = 0.02
+# La tarjeta PiP dibuja su fondo al vuelo, a los fps del monitor: solo guarda
+# una copia. El color clave marca las esquinas redondeadas como transparentes.
+PIP_KEY = "#030508"
+PIP_KEY_RGB = (3, 5, 8)
+# Clave para las esquinas redondeadas de la barra de tareas (ajuste opcional).
+STRIP_KEY = "#020304"
+STRIP_KEY_RGB = (2, 3, 4)
 MARQUEE_MS = 90
+MARQUEE_TICK_MS = 16
 MARQUEE_HOLD = 6
+# La tarjeta se redimensiona arrastrando su filo: mismos límites que el ajuste.
+PIP_SCALE_MIN, PIP_SCALE_MAX = 0.6, 1.6
+RESIZE_CURSORS = ("size_nwse", "size_nesw", "size_we", "size_ns")
+# Tamaños de texto en unidades del diseño: se escalan con el DPI y el ajuste de
+# tamaño. El título manda y el autor queda como segunda línea.
+STRIP_TITLE_SIZE = 11
+STRIP_ARTIST_SIZE = 8
+PIP_TITLE_SIZE = 12
+PIP_ARTIST_SIZE = 9
+PIP_TIME_SIZE = 8
+# Cambio de canción: el fondo, la portada y los degradados se funden para que
+# no haya un salto seco de color. Se repinta cada FADE_MS mientras dura.
+TRANSITION_S = 0.5
+FADE_MS = 30
+# Tras cambiar de canción el navegador puede repetir la posición anterior
+# durante uno o dos sondeos: la barra se queda en cero hasta que la lectura
+# baja de verdad o pasa esta tregua.
+NEW_SONG_GRACE = 1.5
+TRACK_END_GRACE = 0.75
 _EVENT_SYSTEM_FOREGROUND = 0x0003
 _EVENT_SYSTEM_LAST = 0x0017
 _WINEVENT_OUTOFCONTEXT = 0x0000
@@ -57,24 +89,30 @@ _SYMBOL_GLYPHS = {
     "shuffle": "\u21c4", "heart": "\u2661", "heart_on": "\u2665", "copy": "\u29c9",
     "open": "\u2922", "close": "\u2715", "gallery": "\u2726", "volume": GLYPH_VOLUME,
 }
-# Cyberpunk: bloques y chevrones gruesos, en cian de neón, tipo terminal.
+# Cyberpunk: geometría limpia en cian de neón. Los triángulos dobles, los
+# rombos y los bloques macizos se veían como cajas sueltas, así que ahora usa
+# los glifos de transporte de Windows y un altavoz de verdad.
 _CYBER_GLYPHS = {
-    "prev": "\u25c0\u25c0", "play": "\u25b6", "pause": "\u275a\u275a",
-    "next": "\u25b6\u25b6", "shuffle": "\u2928", "heart": "\u25c7", "heart_on": "\u25c6",
-    "copy": "\u29c9", "open": "\u2922", "close": "\u2715", "gallery": "\u25a6",
+    "prev": "\u23ee", "play": "\u25b6", "pause": "\u23f8", "next": "\u23ed",
+    "shuffle": "\u21c4", "heart": "\u2661", "heart_on": "\u2665", "copy": "\u29c9",
+    "open": "\u2922", "close": "\u2715", "gallery": "\u25a6",
     "volume": GLYPH_VOLUME,
 }
-_VOLUME_BARS = ("\u25af\u25af\u25af", "\u25ae\u25af\u25af", "\u25ae\u25ae\u25af",
-                "\u25ae\u25ae\u25ae")
+_VOLUME_SPEAKERS = ("\U0001F508", "\U0001F509", "\U0001F50A")
+_GLYPH_SPEAKER_OFF = "\U0001F507"
 ICON_THEMES = {
     "fluent": {"label": "Fluent (Windows)", "size": 12, "step": 27, "colour": None,
                "glyphs": _FLUENT_GLYPHS, "volume": "steps", "bold": False},
-    "cyber": {"label": "Cyberpunk", "size": 11, "step": 31, "colour": "#6ff3ff",
-              "glyphs": _CYBER_GLYPHS, "volume": "bars", "bold": True},
+    "cyber": {"label": "Cyberpunk", "size": 11, "step": 29, "colour": "#6ff3ff",
+              "glyphs": _CYBER_GLYPHS, "volume": "speakers", "bold": False},
     "clasico": {"label": "Clásico", "size": 11, "step": 27, "colour": None,
                 "glyphs": _SYMBOL_GLYPHS, "volume": "steps", "bold": False},
 }
 ICON_THEME_KEYS = tuple(ICON_THEMES)
+# El altavoz sale de la fuente de iconos de Windows: en los temas de símbolos
+# Windows lo sustituye por otro y el dibujo queda unos píxeles alto respecto a
+# la fila, así que se baja esta fracción del tamaño de la letra para nivelarlo.
+VOLUME_LIFT = 0.22
 # Color que Tk vuelve transparente para redondear las esquinas de la ventanita.
 TRANSPARENT_KEY = "#010203"
 
@@ -109,18 +147,18 @@ def glyphs_for(theme="fluent", root=None):
 
 
 def volume_glyph(level, theme="fluent"):
-    """Icono de volumen según el nivel (o barras, en el juego cyberpunk)."""
+    """Icono de volumen según el nivel (altavoz propio en el juego cyberpunk)."""
     theme = theme if theme in ICON_THEMES else "fluent"
-    if ICON_THEMES[theme]["volume"] == "bars":
+    if ICON_THEMES[theme]["volume"] == "speakers":
         if level is None:
-            return _VOLUME_BARS[2]
+            return _VOLUME_SPEAKERS[1]
         if level <= 0.001:
-            return _VOLUME_BARS[0]
+            return _GLYPH_SPEAKER_OFF
         if level < 0.34:
-            return _VOLUME_BARS[1]
+            return _VOLUME_SPEAKERS[0]
         if level < 0.67:
-            return _VOLUME_BARS[2]
-        return _VOLUME_BARS[3]
+            return _VOLUME_SPEAKERS[1]
+        return _VOLUME_SPEAKERS[2]
     if level is None:
         return GLYPH_VOLUME
     if level <= 0.001:
@@ -129,6 +167,48 @@ def volume_glyph(level, theme="fluent"):
         if level < limit:
             return glyph
     return GLYPH_VOLUME
+
+
+def mix_colour(first, second, amount):
+    """Mezcla dos colores RGB: 0 devuelve el primero y 1 el segundo."""
+    amount = max(0.0, min(1.0, float(amount)))
+    return tuple(round(a + (b - a) * amount) for a, b in zip(first, second))
+
+
+def accent_from_palette(colors):
+    """Color de acento sacado de la portada: con cuerpo y legible sobre el fondo."""
+    best = None
+    best_score = -1.0
+    for colour in colors or ():
+        spread = (max(colour) - min(colour)) / 255.0
+        light = (0.299 * colour[0] + 0.587 * colour[1] + 0.114 * colour[2]) / 255.0
+        score = spread * 0.65 + light * 0.35
+        if score > best_score:
+            best, best_score = tuple(colour), score
+    if best is None:
+        return None
+    accent = mix_colour(best, (255, 255, 255), 0.42)
+    # Que nunca quede apagado sobre el fondo oscuro del reproductor.
+    while sum(accent) < 420:
+        accent = mix_colour(accent, (255, 255, 255), 0.2)
+    return "#%02x%02x%02x" % accent
+
+
+def animation_speed(base, *, playing=True, reactive=False, level=0.0, gain=1.0):
+    """Velocidad de la fase: base + reacción al sonido, sin superar 1×.
+
+    El refuerzo del audio escala con la base para que 0,01× siga siendo más
+    lento que 0,2×; el pequeño suelo mantiene la reacción visible a baja
+    velocidad sin que el sonido invierta el orden.
+    """
+    base = min(1.0, max(0.01, float(base)))
+    if not playing:
+        return base * IDLE_SPEED_FACTOR
+    speed = base
+    if reactive:
+        level = min(1.0, max(0.0, float(level)) * 2.0 * max(0.0, float(gain)))
+        speed += (base + AUDIO_SPEED_FLOOR) * 1.2 * level
+    return min(1.0, speed)
 
 
 def brighter(colour, factor=1.7, extra=10):
@@ -142,9 +222,68 @@ def brighter(colour, factor=1.7, extra=10):
         return colour
     return "#%02x%02x%02x" % tuple(min(255, round(channel * factor + extra))
                                    for channel in rgb)
+
+
+def _timer_resolution(high):
+    """Pide a Windows temporizadores de 1 ms (o los devuelve a como estaban).
+
+    Sin esto, `after(10)` no despierta antes de ~15,6 ms y la animación se queda
+    en la mitad de los fps del monitor.
+    """
+    if os.name != "nt":
+        return
+    try:
+        winmm = ctypes.windll.winmm
+        if high:
+            winmm.timeBeginPeriod(1)
+        else:
+            winmm.timeEndPeriod(1)
+    except (AttributeError, OSError):
+        pass
+
+
+def mix_image(first, second, amount):
+    """Funde dos imágenes del mismo tamaño (0 = la primera, 1 = la segunda)."""
+    amount = max(0.0, min(1.0, float(amount)))
+    if amount >= 1.0 or first.size != second.size:
+        return second
+    if amount <= 0.0:
+        return first
+    if first.mode == second.mode:
+        # Mismo modo: se funde tal cual, con el alfa si lo llevan (portadas).
+        return Image.blend(first, second, amount)
+    return Image.blend(first.convert("RGB"), second.convert("RGB"), amount)
+
+
+def rounded_mask(size, radius, *, smooth=False):
+    """Máscara de esquinas redondeadas con el arco afinado al píxel.
+
+    El arco se calcula a 4× y se reduce, así el borde sigue la circunferencia y
+    no la escalera de píxeles que dibuja `rounded_rectangle` a tamaño real. Con
+    `smooth` se queda el degradado del borde (para imágenes con alfa); si no, se
+    deja en 0/255, que es lo que necesita el color clave de las ventanas.
+    """
+    width, height = size
+    scale = 4
+    radius = max(1, min(int(radius), min(width, height) // 2))
+    mask = Image.new("L", (width * scale, height * scale), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, width * scale - 1, height * scale - 1), radius=radius * scale, fill=255)
+    mask = mask.resize((width, height), Image.Resampling.LANCZOS)
+    if smooth:
+        return mask
+    return mask.point(lambda value: 255 if value >= 120 else 0)
+
+
 # Varias barras (una por monitor) comparten la misma consulta al navegador.
 _STATE_LOCK = threading.Lock()
 _STATE_CACHE = {"at": 0.0, "reply": None}
+
+
+def _forget_state():
+    """Tira la copia compartida: hace falta el estado de ahora mismo."""
+    _STATE_CACHE["at"] = 0.0
+    _STATE_CACHE["reply"] = None
 
 
 def _shared_state():
@@ -171,6 +310,8 @@ _SHELL_PROCESSES = {"explorer.exe", "startmenuexperiencehost.exe", "searchhost.e
                     "shellexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe",
                     "lockapp.exe", "sihost.exe", "dwm.exe"}
 _DWMWA_CLOAKED = 14
+_WS_EX_NOACTIVATE = 0x08000000
+_WS_EX_TRANSPARENT = 0x00000020
 _MONITOR_DEFAULTTONEAREST = 2
 _GA_ROOT = 2
 _PATTERN_LABELS = {
@@ -189,20 +330,31 @@ _PATTERN_LABELS = {
     "chispas": "Chispas", "neon": "Neón", "cortina": "Cortina", "tunel": "Túnel",
     "vapor": "Vapor", "pendulo": "Péndulo", "cascada": "Cascada", "giro": "Giro",
     "eco": "Eco", "velo": "Velo", "parpadeo": "Parpadeo", "serpiente": "Serpiente",
-    "orbita": "Órbita", "fijo": "Fijo",
+    "orbita": "Órbita", "triangulos": "Triángulos", "rombos": "Rombos",
+    "hexagonos_huecos": "Hexágonos huecos", "estrellas_forma": "Estrellas de formas",
+    "cruces": "Cruces", "engranajes": "Engranajes", "arcos": "Arcos",
+    "espirales": "Espirales", "cuadrados_huecos": "Cuadrados huecos",
+    "pentagonos": "Pentágonos", "octogonos": "Octógonos", "flechas": "Flechas",
+    "zigzag": "Zigzag", "corazones": "Corazones", "hojas": "Hojas",
+    "ondas_cuadradas": "Ondas cuadradas", "ladrillos": "Ladrillos",
+    "mosaico": "Mosaico", "piramides": "Pirámides", "orbes": "Orbes",
+    "fijo": "Fijo",
 }
 _PATTERN_GROUPS = (
     ("Partículas", ("particulas", "burbujas", "estrellas", "bokeh", "lluvia", "meteoros",
                     "petalos", "torbellino", "constelacion")),
     ("Formas", ("orbitas", "confeti", "cuadros", "malla", "tunel_luz", "anillos", "olas_2d",
-                "hexagonos", "cubos", "tunel_cuadros")),
-    ("Ondas", ("plasma", "cintas", "nodos", "ondas_sonoras", "rejilla", "espectro")),
+                "hexagonos", "cubos", "tunel_cuadros", "triangulos", "rombos",
+                "hexagonos_huecos", "pentagonos", "octogonos", "cuadrados_huecos",
+                "ladrillos", "mosaico")),
+    ("Ondas", ("plasma", "cintas", "nodos", "ondas_sonoras", "rejilla", "espectro",
+               "zigzag", "ondas_cuadradas", "espirales")),
     ("Brillos", ("chispas_viajeras", "destellos", "rayos", "barrido", "cometa", "destello",
-                 "chispas", "eco", "orbita", "serpiente")),
-    ("Suaves", ("aurora", "onda", "marea", "olas", "vapor", "velo")),
-    ("Pulsos", ("pulso", "latido", "neon", "parpadeo", "giro")),
+                 "chispas", "eco", "orbita", "serpiente", "estrellas_forma", "arcos", "orbes")),
+    ("Suaves", ("aurora", "onda", "marea", "olas", "vapor", "velo", "hojas")),
+    ("Pulsos", ("pulso", "latido", "neon", "parpadeo", "giro", "corazones", "flechas")),
     ("Formas clásicas", ("diagonal", "cortina", "tunel", "rebote", "espiral", "pendulo",
-                         "cascada")),
+                         "cascada", "engranajes", "cruces", "piramides")),
     ("Quieto", ("fijo",)),
 )
 
@@ -283,29 +435,14 @@ def _process_name(handle):
     return name
 
 
-def _shell_fullscreen():
-    """Windows informa si hay un juego o una presentación a pantalla completa."""
-    if os.name != "nt":
-        return False
-    try:
-        import ctypes
-
-        state = ctypes.c_int()
-        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
-            return False
-        # 3 = juego D3D a pantalla completa, 4 = modo presentación.
-        # 2 (ocupado) también salta con menús del sistema: se decide por geometría.
-        return state.value in (3, 4)
-    except (AttributeError, OSError):
-        return False
-
-
 def foreground_is_fullscreen(own=()):
     """True si la app en primer plano ocupa todo su monitor (juego, vídeo…)."""
     if os.name != "nt":
         return False
-    if _shell_fullscreen():
-        return True
+    # No basta con que Windows diga que hay un juego a pantalla completa: eso
+    # sigue siendo cierto al cambiar a otra ventana. Si se usase ese dato a
+    # secas, la barra se quedaría en modo compacto y sin clics aunque el juego
+    # ya no estuviera delante. La geometría de la ventana en primer plano manda.
     import ctypes
     from ctypes import wintypes
 
@@ -347,8 +484,14 @@ def foreground_is_fullscreen(own=()):
     if not monitor or not user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
         return False
     view = info.rcMonitor
-    return (rect.left <= view.left and rect.top <= view.top
-            and rect.right >= view.right and rect.bottom >= view.bottom)
+    # Algunos juegos sin bordes dejan un par de píxeles de margen o usan una
+    # resolución ligeramente distinta: un 1 % de tolerancia evita que dejen de
+    # contar como pantalla completa (y que la barra les robe el foco).
+    margin_x = max(4, (view.right - view.left) // 100)
+    margin_y = max(4, (view.bottom - view.top) // 100)
+    return (rect.left <= view.left + margin_x and rect.top <= view.top + margin_y
+            and rect.right >= view.right - margin_x
+            and rect.bottom >= view.bottom - margin_y)
 
 
 class _AudioLevel:
@@ -419,30 +562,83 @@ class MiniPlayer:
         self._cover_image = None
         self._photo = None
         self._photo_pip = None
-        self._frames = []
-        self._edge_frames = []
+        self._bg_photo = None
+        # Fondos dibujados al vuelo: escena del patrón + el fondo anterior para
+        # fundirlo cuando cambia la canción.
+        self._strip_scene = None
+        self._strip_colors = []
+        self._strip_pattern = "fijo"
+        self._strip_dims = None
+        self._strip_old = None
+        self._strip_old_frame = None
+        self._last_frame = None
+        self._edge_key = None
+        self._fade_at = 0.0
+        self._pip_old = None
+        self._pip_old_frame = None
+        self._pip_fade_at = 0.0
+        self._cover_old = None
+        self._cover_small = None
+        self._cover_large = None
+        self._cover_at = 0.0
+        self._fade_job = None
+        self._drain_job = None
+        self._song_key = None
+        self._seen_song = False
+        self._fresh_until = 0.0
+        self._awaiting_next = False
+        self._last_position = 0.0
+        self._seek_grace_until = 0.0
+        self._rounded = app_settings.mini_player_rounded()
+        self._rounded_ready = False
+        self._x_setting = app_settings.mini_player_x()
+        self._strip_mask = None
+        self._strip_card = None
+        self._strip_radius_used = 0
         self._wings = None
         self._wings_shown = False
         self._wings_failed = False
-        self._index = 0
         self._phase = 0.0
+        self._last_anim_at = 0.0
         self._fingerprint = None
         self._frame_job = None
-        self._static_edges = False
+        self._tick_deadline = None
+        self._high_timer = False
         self._job = None
         self._topmost_job = None
         self._foreground_hook = None
+        self._over_fullscreen_active = False
         self._hook_callback = None
         self._hook_failed = False
         self._guard_handles = []
         self._alpha_stamp = 0.0
         self._marquees = {"title": {}, "artist": {}}
         self._marquee_job = None
+        self._marquee_last = 0.0
         self._title_y, self._artist_y = 14, 32
         self._palette = [(32, 62, 66), (17, 24, 24)]
         self._volume = None
         self._volume_dragging = False
-        self._glass_photo = None
+        # El nivel se manda al navegador mientras se arrastra, no al soltar.
+        self._volume_target = None
+        self._volume_sending = False
+        self._volume_grace = 0.0
+        self._volume_error = ""
+        self._volume_lock = threading.Lock()
+        self._seeking_bar = False
+        self._menu_open = False
+        self._pip_scene = None
+        self._pip_colors = [(32, 62, 66), (17, 24, 24)]
+        self._pip_pattern = "fijo"
+        self._pip_dims = None
+        self._pip_mask = None
+        self._pip_card = None
+        self._pip_photo = None
+        self._pip_handle = 0
+        self._pip_scale = app_settings.mini_player_pip_scale() / 100.0
+        self._resize_edges = None
+        self._resize_start = None
+        self._pip_scale_start = None
         self._inbox = queue.Queue()
         self._icon_theme = app_settings.mini_player_icons()
         self._apply_icon_theme(self._icon_theme)
@@ -452,13 +648,17 @@ class MiniPlayer:
         self._pattern = app_settings.mini_player_pattern(self._monitor)
         self._fps_setting = app_settings.mini_player_fps()
         self._speed = app_settings.mini_player_speed()
+        self._text_speed = app_settings.mini_player_text_speed()
+        self._text_scale = app_settings.mini_player_text_scale()
+        self._marquee_ms = self._marquee_interval()
         self._width_setting = app_settings.mini_player_width(self._monitor)
+        self._full_strip_width = 0
+        self._compact_fullscreen = False
         self._reactive = app_settings.mini_player_reactive()
         self._gain = app_settings.mini_player_audio_gain()
         self._level = _AudioLevel()
         self._edge = (32, 32, 32)
         self._fps = self._target_fps()
-        self._factor = ui_layout.ui_factor(root)
         self._measure()
         self.strip = tk.Toplevel(root)
         self.pip = tk.Toplevel(root)
@@ -469,9 +669,15 @@ class MiniPlayer:
             window.configure(bg=ui_theme.PANEL)
             # Sin botón en la barra de tareas ni en Alt+Tab: son parte del escritorio.
             mark_tool_window(window)
+        # Las esquinas redondeadas de la tarjeta se recortan con este color.
+        try:
+            self.pip.attributes("-transparentcolor", PIP_KEY)
+        except tk.TclError:
+            pass
         self._build_strip()
         self._build_pip()
         self._build_strip_volume()
+        self._apply_rounded(self._rounded)
         self._place_strip()
         self._place_pip()
         remember(self.pip, "mini_pip")
@@ -482,10 +688,12 @@ class MiniPlayer:
         self.strip.deiconify()
         self.strip.attributes("-topmost", True)
         self._strip_shown = True
+        self._set_high_timer(True)
         self._set_feathers_visible(True)
         threading.Thread(target=self._sample_taskbar, daemon=True, name="zero-mini-bar").start()
         self._tick()
         self._start_topmost()
+        self._apply_mouse_passthrough(self._over_fullscreen_active)
 
     # ------------------------------------------------------------ geometry ---
     def px(self, value):
@@ -493,6 +701,120 @@ class MiniPlayer:
 
     def s(self, value):
         return max(1, round(value * self._bar_height / 48))
+
+    def _pip_px(self, value):
+        """Medida de la tarjeta PiP: escala del monitor y tamaño elegido."""
+        return max(1, round(value * self._factor * self._pip_scale))
+
+    def _text_px(self, value):
+        """Tamaño del texto de la barra, escalado por el ajuste de tamaño."""
+        return max(5, round(self.s(value) * self._text_scale / 100.0))
+
+    def _marquee_interval(self):
+        """Milisegundos por paso del carrusel según la velocidad elegida."""
+        return max(20, round(MARQUEE_MS * 100 / max(10, self._text_speed)))
+
+    def _apply_text_scale(self):
+        """Aplica el tamaño de texto nuevo y vuelve a medir el carrusel."""
+        try:
+            self._title_font.configure(size=-self._text_px(STRIP_TITLE_SIZE))
+            self._artist_font.configure(size=-self._text_px(STRIP_ARTIST_SIZE))
+            self._pip_title_font.configure(size=self._text_pt(PIP_TITLE_SIZE))
+            self._pip_artist_font.configure(size=self._text_pt(PIP_ARTIST_SIZE))
+            self._pip_time_font.configure(size=self._text_pt(PIP_TIME_SIZE))
+        except tk.TclError:
+            return
+        self._render()
+
+    def _scale_pip_layout(self, ratio):
+        """Reescala lo que ya está dibujado en la tarjeta.
+
+        Arrastrar el filo mueve y estira todos los elementos de golpe (el lienzo
+        de Tk sabe escalar sus elementos), así que no hay que rehacer el lienzo
+        a cada paso: solo las fuentes, las imágenes y el panel de volumen, que
+        no se escalan solos.
+        """
+        canvas = self.pip_canvas
+        px = self._pip_px
+        try:
+            canvas.scale(0, 0, ratio, ratio)
+            self._pip_cover_x, self._pip_cover_y = px(12), px(32)
+            self._pip_cover_side = px(106)
+            self._pip_text_x = px(130)
+            self._pip_text_width = px(PIP_WIDTH) - self._pip_text_x - px(12)
+            self._pip_title_width = self._pip_text_width - px(26)
+            self._pip_bar_rect = (self._pip_text_x, px(84),
+                                  px(PIP_WIDTH) - px(12), px(100))
+            self._pip_title_font.configure(size=self._text_pt(PIP_TITLE_SIZE))
+            self._pip_artist_font.configure(size=self._text_pt(PIP_ARTIST_SIZE))
+            self._pip_time_font.configure(size=self._text_pt(PIP_TIME_SIZE))
+            canvas.itemconfigure(self._pip_cover_note, font=("Segoe UI Symbol", px(34)))
+            canvas.itemconfigure(self.pip_close, font=self._icon_font(10, scale=px))
+            for item in self._pip_buttons.values():
+                canvas.itemconfigure(item, font=self._pip_icon_font())
+            canvas.configure(width=px(PIP_WIDTH), height=px(PIP_HEIGHT))
+            self.volume_panel.configure(width=px(30), height=px(104))
+        except tk.TclError:
+            return
+        if self._volume_open:
+            self.hide_volume_panel()
+
+    def _apply_pip_scale(self, percent, position=None, *, settle=True):
+        """Cambia el tamaño de la tarjeta sin reiniciar: se rehace su lienzo."""
+        anchor = position if position is not None else (
+            self._pip_position() if self.pip_visible else None)
+        ratio = (percent / 100.0) / self._pip_scale
+        self._pip_scale = max(0.5, min(2.0, percent / 100.0))
+        self._pip_photo = None
+        self._pip_mask = None
+        self._pip_card = None
+        if not settle:
+            # Arrastrando el filo: se reescala lo que ya hay en el lienzo.
+            self._scale_pip_layout(ratio)
+        else:
+            try:
+                for child in self.pip.winfo_children():
+                    child.destroy()
+            except tk.TclError:
+                return
+            self._build_pip()
+        self._place_pip(anchor)
+        self._build_pip_scene(self._palette, self._pattern)
+        self._retile_cover()
+        self._paint_pip_colours()
+        self._render()
+        if not settle:
+            # Sin forzar el repintado: el bucle de eventos lo hace y se ahorran
+            # varios milisegundos por paso.
+            return
+        # Al cambiar el tamaño, Tk reaplica la geometría anterior: se coloca otra
+        # vez con el tamaño ya aplicado para que no salte ni se meta bajo la barra.
+        self.pip.update_idletasks()
+        self._place_pip(anchor)
+
+    def _retile_cover(self):
+        """Vuelve a escalar la portada al tamaño actual de la tarjeta."""
+        # Con otro tamaño la portada anterior ya no encaja: no se funde.
+        self._cover_old = None
+        if self._cover_image is None:
+            return
+        try:
+            large = self._rounded_cover(self._cover_image, self._pip_cover_side)
+            self._cover_large = large
+            self._photo_pip = ImageTk.PhotoImage(large, master=self.pip)
+            self.pip_canvas.itemconfigure(self.pip_cover, image=self._photo_pip)
+            self.pip_canvas.itemconfigure(self._pip_cover_card, state="hidden")
+            self.pip_canvas.itemconfigure(self._pip_cover_note, state="hidden")
+        except tk.TclError:
+            pass
+
+    def _text_pt(self, value):
+        """Tamaño en puntos para las etiquetas del PiP."""
+        return max(6, round(self._pip_px(value) * self._text_scale / 100.0))
+
+    def _pip_size(self):
+        """Tamaño de la tarjeta según la escala elegida."""
+        return (self._pip_px(PIP_WIDTH), self._pip_px(PIP_HEIGHT))
 
     def _measure(self):
         rects = ui_layout.monitor_rects()
@@ -502,48 +824,88 @@ class MiniPlayer:
         screen_width = full[2]
         screen_bottom = full[3]
         taskbar = max(0, screen_bottom - area[3])
+        # Cada monitor tiene su escala: en uno al 125 % la barra ocuparía los
+        # mismos píxeles lógicos que en el principal solo si se aplica su DPI.
+        self._factor = (ui_layout.monitor_dpi(index) / 96.0) * app_settings.ui_scale() / 100.0
         self._bar_height = taskbar or round(STRIP_HEIGHT * self._factor)
         self._strip_width = max(320, self.px(self._width_setting))
+        self._full_strip_width = self._strip_width
         self._feather_px = max(28, self.px(FEATHER_WIDTH))
         self._area = area
         self._screen_width = screen_width
         self._screen_bottom = screen_bottom
 
     def _place_strip(self):
-        self._strip_x = self._area[0] + self.px(12)
+        # El fundido necesita sitio; con las esquinas redondeadas no hay fundido,
+        # así que la barra se queda a 12 px del borde como siempre.
+        if self._x_setting >= 0:
+            inset = self._x_setting
+        elif self._rounded:
+            inset = self.px(12)
+        else:
+            inset = max(self.px(12), self._feather_px)
+        limit = max(self._area[0], self._area[2] - self._strip_width)
+        self._strip_x = min(self._area[0] + max(0, inset), limit)
         y = self._screen_bottom - self._bar_height
         self.strip.geometry(f"{self._strip_width}x{self._bar_height}+{self._strip_x}+{y}")
+        # La barra puede caer en un monitor con otra frecuencia: hasta ahora
+        # _fps se había medido antes de crear la ventana (monitor principal).
+        self._fps = self._target_fps()
         self._place_wings()
 
-    def _place_pip(self):
-        width, height = self.px(PIP_WIDTH), self.px(PIP_HEIGHT)
-        saved = app_settings.window_geometry("mini_pip")
-        if saved:
-            _, _, x, y = ui_layout.clamp_rect(width, height, saved[2], saved[3], self._area, 0)
+    def _place_pip(self, position=None):
+        """Coloca la tarjeta en la posición guardada o en la que se le pase."""
+        width, height = self._pip_size()
+        if position is None:
+            saved = app_settings.window_geometry("mini_pip")
+            position = (saved[2], saved[3]) if saved else None
+        if position is not None:
+            _, _, x, y = ui_layout.clamp_rect(width, height, position[0], position[1],
+                                              self._area, 0)
         else:
             x = self._area[0] + self.px(12)
             y = self._screen_bottom - self._bar_height - height - self.px(8)
         self.pip.geometry(f"{width}x{height}+{x}+{y}")
 
     # ------------------------------------------------------------- fundido ---
+    def _wing_extent(self):
+        """Franjas del fundido recortadas al monitor: nunca invaden el vecino."""
+        if self._rounded:
+            # La barra ya acaba en curva: un degradado pegado a la curva se vería
+            # como un escalón, así que no se pinta.
+            return 0, 0
+        left = max(0, min(self._feather_px, self._strip_x - self._area[0]))
+        right = max(0, min(self._feather_px,
+                           self._area[2] - self._strip_x - self._strip_width))
+        return left, right
+
     def _wing_origin(self):
         """Esquina de la franja única que pinta los dos degradados y el hueco."""
-        return (self._strip_x - self._feather_px, self._screen_bottom - self._bar_height)
+        left, _right = self._wing_extent()
+        return (self._strip_x - left, self._screen_bottom - self._bar_height)
 
     def _wing_width(self):
-        return self._feather_px * 2 + self._strip_width
+        left, right = self._wing_extent()
+        return left + self._strip_width + right
 
     def _ensure_wings(self):
         """Una sola ventana con alfa por píxel: los dos fundidos a la vez.
 
         Con una sola ventana no puede pasar que se vea una franja sin la otra.
         """
-        if self._wings is not None or self._wings_failed or not self.alive:
+        if self._wings_failed or not self.alive:
             return
+        width = self._wing_width()
+        if self._wings is not None:
+            if self._wings.width == width:
+                return
+            # El ancho de la tarjeta cambió: la franja se rehace a la medida.
+            self._wings.close()
+            self._wings = None
+            self._wings_shown = False
         x, y = self._wing_origin()
         try:
-            wings = layered_window.LayeredImage(
-                self.root, x, y, self._wing_width(), self._bar_height)
+            wings = layered_window.LayeredImage(self.root, x, y, width, self._bar_height)
         except Exception:
             self._wings_failed = True
             return
@@ -555,36 +917,44 @@ class MiniPlayer:
         self._refresh_guard_handles()
 
     def _place_wings(self):
-        if self._wings is None or not self._wings_shown or not self._edge_frames:
+        if getattr(self, "_strip_x", None) is None:
+            # Todavía no hay barra colocada: no hay dónde pintar el fundido.
             return
-        frame = self._edge_frames[self._index % len(self._edge_frames)]
-        raw = album_backdrop.wings_bytes(frame, self._feather_px, self._alpha, self._strip_width)
-        x, y = self._wing_origin()
-        self._wings.update_raw(raw, x, y)
+        self._ensure_wings()
+        self._paint_feathers()
 
-    def _paint_feathers(self, index=None):
-        """Continúa el fondo de la tarjeta fuera de ella, con alfa decreciente."""
-        if not self._edge_frames:
+    def _set_high_timer(self, enabled):
+        """Temporizadores finos solo mientras la barra se está animando."""
+        enabled = bool(enabled)
+        if enabled == self._high_timer:
             return
+        self._high_timer = enabled
+        _timer_resolution(enabled)
+
+    def _paint_feathers(self):
+        """Continúa el fondo de la franja fuera de ella, con alfa decreciente."""
         self._ensure_wings()
         if self._wings is None or not self._wings_shown:
             return
-        if index is not None:
-            self._index = index % len(self._edge_frames)
-        frame = self._edge_frames[self._index % len(self._edge_frames)]
-        raw = album_backdrop.wings_bytes(frame, self._feather_px, self._alpha, self._strip_width)
+        frame = self._last_frame
+        if frame is None:
+            frame = self._strip_frame(self._phase)
+        if frame is None:
+            return
+        self._edge_key = None
+        self._paint_strip_edge(frame)
+
+    def _paint_frame(self, frame):
+        """Pinta el fundido de un fotograma en la franja ya colocada."""
+        if self._wings is None or not self._wings_shown:
+            return
+        left, right = self._wing_extent()
+        raw = album_backdrop.wings_bytes(frame, left, self._alpha, self._strip_width,
+                                         feather_right=right)
         x, y = self._wing_origin()
         self._wings.update_raw(raw, x, y)
         if self._wings.failed:
             self._drop_wings()
-
-    @staticmethod
-    def _edges_are_static(frames):
-        """¿Las columnas de los extremos son iguales en todo el bucle?"""
-        if not frames:
-            return False
-        first = MiniPlayer._edge_bytes(frames[0])
-        return all(MiniPlayer._edge_bytes(frame) == first for frame in frames)
 
     @staticmethod
     def _edge_image(frame):
@@ -596,14 +966,6 @@ class MiniPlayer:
         edges.paste(frame.crop((0, 0, 1, height)), (0, 0))
         edges.paste(frame.crop((width - 1, 0, width, height)), (1, 0))
         return edges
-
-    @staticmethod
-    def _edge_bytes(frame):
-        width, height = frame.size
-        if width < 2:
-            return b""
-        return (frame.crop((0, 0, 1, height)).tobytes()
-                + frame.crop((width - 1, 0, width, height)).tobytes())
 
     def _drop_wings(self):
         self._wings_failed = True
@@ -628,12 +990,21 @@ class MiniPlayer:
         self._paint_feathers()
 
     def _target_fps(self):
-        """Frecuencia pedida: la del monitor o un tope; menos en batería."""
-        screen = album_backdrop.refresh_rate()
+        """Frecuencia pedida: la del monitor o un tope; menos en batería.
+
+        Tk en Windows no sostiene 100/144 Hz estables con `after()`: a poca
+        velocidad el fondo se ve más fluido a 60 fps constantes que a 100 con
+        tirones. El monitor sigue siendo el techo.
+        """
+        strip = getattr(self, "strip", None)
+        screen = album_backdrop.refresh_rate(window_handle(strip) if strip else 0)
         limit = self._fps_setting
-        if not limit:
-            return 30 if ui_layout.on_battery() else screen
-        return min(screen, limit)
+        if not limit and ui_layout.on_battery():
+            return 30
+        fps = screen if not limit else min(screen, limit)
+        if float(self._speed) <= 0.2:
+            fps = min(fps, 60)
+        return fps
 
     def _sample_taskbar(self):
         """Mide el color de la barra a ambos lados de la tarjeta para fundirla."""
@@ -665,6 +1036,7 @@ class MiniPlayer:
         self.strip.deiconify()
         self.strip.attributes("-topmost", True)
         self._strip_shown = True
+        self._set_high_timer(True)
         self._set_feathers_visible(True)
         self._start_frames()
         self._tick()
@@ -704,20 +1076,35 @@ class MiniPlayer:
     def _update_visibility(self):
         """Se esconde ante una app a pantalla completa y no deja que la tape la barra."""
         own = {window_handle(self.strip), window_handle(self.pip)} - {0}
-        hidden = foreground_is_fullscreen(own)
+        fullscreen = foreground_is_fullscreen(own)
+        over_fullscreen = app_settings.mini_player_over_fullscreen()
+        # Con el ajuste activo la ventana del juego también puede ser topmost:
+        # el guardián de arriba vuelve a subir la barra periódicamente.
+        active = fullscreen and over_fullscreen
+        if active != self._over_fullscreen_active:
+            self._over_fullscreen_active = active
+            # En el juego el ratón debe atravesar la barra; si no, el cursor
+            # al pasar por encima puede hacer que el juego pierda el foco.
+            self._apply_mouse_passthrough(active)
+            self._set_compact_fullscreen(active)
+        hidden = fullscreen and not over_fullscreen
         if hidden and self._strip_shown:
             self.hide_strip_volume()
             self.strip.withdraw()
             self._strip_shown = False
+            self._set_high_timer(False)
             self._set_feathers_visible(False)
-            # Oculto no hay nada que animar: el temporizador de fotogramas para.
-            self._stop_frames()
+            # Oculto no hay nada que animar salvo la tarjeta, que sigue a la vista.
+            if not self.pip_visible:
+                self._stop_frames()
         elif not hidden and not self._strip_shown:
             self.strip.deiconify()
             self.strip.attributes("-topmost", True)
             self._strip_shown = True
+            self._set_high_timer(True)
             self._set_feathers_visible(True)
             self._start_frames()
+            self._apply_mouse_passthrough(self._over_fullscreen_active)
         elif not hidden and self._covered():
             self._raise_all()
         percent = app_settings.mini_player_opacity()
@@ -736,13 +1123,36 @@ class MiniPlayer:
         speed = app_settings.mini_player_speed()
         if speed != self._speed:
             self._speed = speed
+            self._fps = self._target_fps()
             # A otra velocidad cambian los fotogramas del bucle y el ritmo.
             self._rebuild_backdrop()
             self._start_frames()
+        text_speed = app_settings.mini_player_text_speed()
+        if text_speed != self._text_speed:
+            self._text_speed = text_speed
+            self._marquee_ms = self._marquee_interval()
+        text_scale = app_settings.mini_player_text_scale()
+        if text_scale != self._text_scale:
+            self._text_scale = text_scale
+            self._apply_text_scale()
+        pip_scale = app_settings.mini_player_pip_scale()
+        if self._resize_edges is None and pip_scale != round(self._pip_scale * 100):
+            # Mientras se arrastra el filo manda el ratón, no el ajuste guardado.
+            self._apply_pip_scale(pip_scale)
+        rounded = app_settings.mini_player_rounded()
+        if rounded != self._rounded:
+            self._apply_rounded(rounded)
+        x_setting = app_settings.mini_player_x()
+        if x_setting != self._x_setting:
+            self._x_setting = x_setting
+            self._place_strip()
         width = app_settings.mini_player_width(self._monitor)
         if width != self._width_setting:
             self._width_setting = width
-            self._strip_width = max(320, self.px(width))
+            self._full_strip_width = max(320, self.px(width))
+            self._strip_width = self._full_strip_width
+            if self._compact_fullscreen:
+                self._strip_width = min(self._strip_width, max(320, self.px(360)))
             self._place_strip()
             self.strip_canvas.configure(width=self._strip_width)
             self._layout_strip()
@@ -775,12 +1185,28 @@ class MiniPlayer:
             return
         # Solo se reafirma si de verdad hay algo encima: reafirmar a ciegas cada
         # poco hacía que la tarjeta parpadease y se peleara con la barra.
-        if self._strip_shown and self._covered():
+        if self._over_fullscreen_active and self._strip_shown:
+            # Un juego a pantalla completa también puede ser topmost; se sube
+            # sin repintar los degradados en cada vuelta. Se reafirma también
+            # el estilo transparente por si Tk lo reescribe al mapear.
+            self._apply_mouse_passthrough(True)
+            self._raise_window(self.strip)
+            if self._wings is not None:
+                self._wings.raise_above()
+            if self.pip_visible:
+                self._raise_window(self.pip)
+        elif self._strip_shown and self._covered():
             self._raise_all()
+        elif self.pip_visible and self._pip_covered():
+            self._raise_window(self.pip)
         self._topmost_job = self.strip.after(GUARD_MS, self._topmost_tick)
 
     def _covered(self):
         """¿La tapa la barra de tareas (o algo nuestro)? Eso sí se corrige."""
+        # Con el menú contextual abierto no se sube nada: el menú es una
+        # ventana de este mismo proceso y quedaría debajo de la barra.
+        if self._menu_open:
+            return False
         # El handle viene cacheado: así este chequeo (62 veces por segundo) no
         # entra en Tcl y sale muy barato.
         handle = self._guard_handles[0] if self._guard_handles else window_handle(self.strip)
@@ -818,8 +1244,7 @@ class MiniPlayer:
         if self._strip_volume_open:
             self._raise_window(self.strip_volume_window)
         # Reafirmar puede dejar la franja sin contenido: se repinta al momento.
-        if self._edge_frames:
-            self._paint_feathers()
+        self._paint_feathers()
         self._restore_cursor()
 
     def _restore_cursor(self):
@@ -847,6 +1272,67 @@ class MiniPlayer:
 
     def _refresh_guard_handles(self):
         self._guard_handles = self._layered_handles()
+
+    def _set_compact_fullscreen(self, enabled):
+        """En pantalla completa no se pueden pulsar los controles: se ocultan.
+
+        La barra se estrecha para quedarse en carátula, texto y progreso, que es
+        lo único útil cuando el ratón la atraviesa.
+        """
+        enabled = bool(enabled)
+        if enabled == self._compact_fullscreen:
+            return
+        self._compact_fullscreen = enabled
+        if enabled:
+            self._full_strip_width = self._strip_width
+            self._strip_width = min(self._strip_width, max(320, self.px(360)))
+        else:
+            self._strip_width = max(320, self._full_strip_width or self._strip_width)
+        try:
+            self.strip_canvas.configure(width=self._strip_width)
+        except tk.TclError:
+            pass
+        self._layout_strip()
+        self._place_strip()
+        self._rebuild_backdrop()
+        title = str((self._state or {}).get("title") or "").strip()
+        artist = (self._status or str((self._state or {}).get("artist") or "").strip()
+                  or "YouTube Music")
+        self._apply_text(title or "Sin reproducción", artist)
+
+    def _apply_mouse_passthrough(self, enabled):
+        """Con el juego a pantalla completa el ratón atraviesa la barra.
+
+        Así el cursor no entra en una ventana de Zero y el juego no pierde el
+        foco ni la captura del ratón. Fuera de ese modo la barra sigue siendo
+        interactiva, pero no se activa al pulsarla.
+        """
+        flags = _WS_EX_NOACTIVATE | (_WS_EX_TRANSPARENT if enabled else 0)
+        for window in (self.strip, self.pip, getattr(self, "strip_volume_window", None)):
+            if window is None:
+                continue
+            try:
+                import win32con
+                import win32gui
+
+                handle = window_handle(window)
+                if not handle:
+                    continue
+                style = win32gui.GetWindowLong(handle, win32con.GWL_EXSTYLE)
+                target = style | _WS_EX_NOACTIVATE
+                if enabled:
+                    target |= _WS_EX_TRANSPARENT
+                else:
+                    target &= ~_WS_EX_TRANSPARENT
+                if target != style:
+                    win32gui.SetWindowLong(handle, win32con.GWL_EXSTYLE, target)
+                    win32gui.SetWindowPos(
+                        handle, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+                        win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                        | win32con.SWP_NOACTIVATE | win32con.SWP_FRAMECHANGED,
+                    )
+            except Exception:
+                pass
 
     def _install_foreground_hook(self):
         """Reacciona al instante cuando Windows activa la barra de tareas."""
@@ -900,82 +1386,167 @@ class MiniPlayer:
     def show_pip(self):
         if not self._pip_enabled or self.pip is None:
             return
+        # Si se quedó guardada debajo de la barra de tareas, se sube al área útil.
+        self._keep_pip_off_the_taskbar()
         self.pip.deiconify()
         self.pip.lift()
         self.pip.attributes("-topmost", True)
         self.pip.update_idletasks()
+        self._pip_handle = window_handle(self.pip)
         self._paint_pip_colours()
+        # Con la franja oculta la tarjeta tiene que animarse por su cuenta.
+        self._start_frames()
 
-    # -------------------------------------------------------------- cristal ---
+    def _keep_pip_off_the_taskbar(self):
+        """La tarjeta no debe quedar por debajo de la barra de tareas."""
+        width, height = self._pip_size()
+        x, y = self._pip_position()
+        _width, _height, left, top = ui_layout.clamp_rect(
+            width, height, x, y, self._area, 0)
+        if (left, top) != (x, y):
+            self.pip.geometry(f"{width}x{height}+{left}+{top}")
+
+    def _pip_position(self):
+        """Posición de la tarjeta según su geometría (winfo_x/y va con retraso)."""
+        try:
+            spec = self.pip.geometry()
+        except tk.TclError:
+            return self.pip.winfo_x(), self.pip.winfo_y()
+        match = re.search(r"([+-]\d+)([+-]\d+)$", spec)
+        if not match:
+            return self.pip.winfo_x(), self.pip.winfo_y()
+        return int(match.group(1)), int(match.group(2))
+
+    def _pip_covered(self):
+        """¿La tapa la barra de tareas? Entonces se vuelve a subir."""
+        if not self._pip_handle or self._menu_open:
+            return False
+        width, height = self._pip_size()
+        x, y = self._pip_position()
+        x += max(1, width // 2)
+        y += max(1, height // 2)
+        try:
+            import win32gui
+
+            above = win32gui.WindowFromPoint((x, y))
+            root_handle = win32gui.GetAncestor(above, 2)
+            return bool(root_handle) and win32gui.GetClassName(root_handle) in _SHELL_CLASSES
+        except Exception:
+            return False
+
+    # --------------------------------------------------------------- fondo ---
     def _bar_value(self):
         if self._seeking is not None:
             return max(0.0, min(1.0, self._seeking))
         state = self._state or {}
-        duration = float(state.get("duration") or 0.0)
-        position = float(state.get("position") or 0.0)
+        return self._display_fraction(
+            float(state.get("position") or 0.0),
+            float(state.get("duration") or 0.0),
+            bool(state.get("playing")),
+        )
+
+    def _display_fraction(self, position, duration, playing=False):
+        if self._awaiting_next and self._seeking is None:
+            return 0.0
+        return self._progress_fraction(position, duration, playing)
+
+    @staticmethod
+    def _progress_fraction(position, duration, playing=False):
+        # Al llegar al final el navegador puede tardar en anunciar la pista
+        # siguiente. La barra se reinicia ya, en vez de quedarse llena hasta
+        # que cambie el identificador.
+        if playing and duration > 0 and position >= duration - TRACK_END_GRACE:
+            return 0.0
         return max(0.0, min(1.0, position / duration)) if duration > 0 else 0.0
 
     def _pip_tint(self):
-        """Color del panel: el del álbum, oscurecido para que el texto se lea."""
+        """Color base de la tarjeta: el del álbum, oscurecido."""
         first = self._palette[0] if self._palette else (32, 62, 66)
         return tuple(max(0, min(255, round(channel * 0.45 + 10))) for channel in first)
 
-    def _pip_widgets(self):
-        return (self.pip_shell, self.pip_row, self.title, self.artist, self.elapsed,
-                self.total, self.bar, self.back, self.play, self.forward, self.shuffle,
-                self.like, self.copy, self.volume_button, self.pip_close,
-                self.volume_panel)
-
     def _paint_pip_colours(self):
-        """Colores del álbum en la PiP y cristal esmerilado detrás."""
-        tint = self._pip_tint()
-        colour = "#%02x%02x%02x" % tint
-        for widget in self._pip_widgets():
-            try:
-                widget.configure(bg=colour)
-            except tk.TclError:
-                pass
+        """Colores del álbum en el fondo, la barra y el panel de volumen."""
         try:
-            self.volume_panel.configure(highlightbackground=self._bar_colours()[1])
+            self.volume_panel.configure(bg=ui_theme.PANEL,
+                                        highlightbackground=self._bar_colours()[1])
+            self.pip_canvas.itemconfigure(
+                self._pip_cover_card,
+                fill="#%02x%02x%02x" % mix_colour(self._pip_tint(), (0, 0, 0), 0.35))
         except tk.TclError:
             pass
         self._paint_volume()
-        self._apply_glass(tint)
+        self._paint_bar(self._seeking if self._seeking is not None else self._bar_value())
+        self._paint_pip_frame()
 
-    def _apply_glass(self, tint):
-        """Copia difuminada de lo que hay detrás: efecto de cristal esmerilado."""
-        if not self._pip_enabled or not self.pip_visible:
-            return
+    def _pip_frame_image(self, phase):
+        """Imagen del fondo del PiP en esa fase, dibujada al momento."""
+        if self._pip_dims is None:
+            return None
+        image = self._render_pip_background(self._pip_scene, self._pip_colors,
+                                            self._pip_pattern, phase)
+        if image is None or self._pip_old is None:
+            return image
+        progress = self._progress(self._pip_fade_at)
+        if progress >= 1.0:
+            self._pip_old = None
+            self._pip_old_frame = None
+            return image
+        # Fundido con el fondo de la canción anterior: el cambio no da un salto.
+        # El fondo viejo se dibuja una sola vez y se reutiliza: total, el fundido
+        # cuesta casi lo mismo que un fotograma normal.
+        scene, colors, pattern = self._pip_old
+        if self._pip_old_frame is None:
+            self._pip_old_frame = self._render_pip_background(scene, colors, pattern, phase)
+        old = self._pip_old_frame
+        return image if old is None else mix_image(old, image, progress)
+
+    def _render_pip_background(self, scene, colors, pattern, phase):
         try:
-            from PIL import ImageFilter, ImageGrab
-
-            self.pip.update_idletasks()
-            x, y = self.pip.winfo_rootx(), self.pip.winfo_rooty()
-            width, height = self.px(PIP_WIDTH), self.px(PIP_HEIGHT)
-            with ImageGrab.grab(bbox=(x, y, x + width, y + height), all_screens=True) as shot:
-                frosted = shot.convert("RGB").filter(ImageFilter.GaussianBlur(self.px(9)))
-            frosted = Image.blend(frosted, Image.new("RGB", frosted.size, tint), 0.62)
+            if scene is not None:
+                return scene.frame(phase)
+            return album_backdrop.frame_image(colors, self._pip_dims, phase, pattern,
+                                              self._edge, 0.0)
         except Exception:
+            return None
+
+    def _paint_pip_frame(self, phase=None):
+        """Pinta el fondo de la tarjeta en la fase actual, a los fps del monitor.
+
+        Antes se repartía el bucle en 32 fotogramas y la tarjeta acababa viéndose
+        a ~10 fps aunque la barra fuera fluida. Ahora se dibuja el fondo del
+        tamaño de la tarjeta en cada turno (cuesta menos de 1 ms).
+        """
+        if self._pip_dims is None:
             return
+        frame = self._pip_frame_image(self._phase if phase is None else phase)
+        if frame is None:
+            return
+        card = self._round_pip_frame(self._glow(frame))
         try:
-            self._glass_photo = ImageTk.PhotoImage(frosted, master=self.pip)
-            self.glass.configure(image=self._glass_photo)
+            if self._pip_photo is None:
+                self._pip_photo = ImageTk.PhotoImage(card, master=self.pip)
+                self.pip_canvas.itemconfigure(self._pip_bg, image=self._pip_photo)
+            else:
+                self._pip_photo.paste(card)
         except tk.TclError:
-            return
-        # Cada widget toma el color del cristal justo detrás de él.
-        for widget in self._pip_widgets():
-            if widget is self.volume_panel or widget is self.pip_shell:
-                continue
-            try:
-                left = widget.winfo_rootx() - x
-                top = widget.winfo_rooty() - y
-                width_ = max(1, widget.winfo_width())
-                height_ = max(1, widget.winfo_height())
-                patch = frosted.crop((left, top, left + width_, top + height_))
-                flat = patch.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
-                widget.configure(bg="#%02x%02x%02x" % flat)
-            except (tk.TclError, ValueError):
-                continue
+            self._pip_photo = None
+
+    def _round_pip_frame(self, frame):
+        """Esquinas redondeadas y canto de 1 px: la tarjeta no acaba en corte."""
+        width, height = frame.size
+        if (self._pip_mask is None or self._pip_mask.size != (width, height)
+                or self._pip_card is None or self._pip_card.size != (width, height)):
+            self._pip_mask = rounded_mask((width, height), self._pip_radius())
+            self._pip_card = Image.new("RGB", (width, height), PIP_KEY_RGB)
+        card = self._pip_card
+        card.paste(frame.convert("RGB"), (0, 0), self._pip_mask)
+        ImageDraw.Draw(card).rounded_rectangle(
+            (0, 0, width - 1, height - 1), radius=self._pip_radius(), width=1,
+            outline=mix_colour(self._pip_tint(), (255, 255, 255), 0.30))
+        return card
+
+    def _pip_radius(self):
+        return max(4, self._pip_px(26))
 
     # --------------------------------------------------------------- volumen ---
     def toggle_volume_panel(self):
@@ -983,9 +1554,10 @@ class MiniPlayer:
             self.hide_volume_panel()
             return
         px = self.px
-        x = self.volume_button.winfo_rootx() - self.pip.winfo_rootx()
-        y = self.volume_button.winfo_rooty() - self.pip.winfo_rooty() - px(72)
-        self.volume_panel.place(x=max(px(4), x - px(4)), y=max(px(4), y),
+        box = self.pip_canvas.bbox(self.volume_button) or (0, 0, 0, 0)
+        x = (box[0] + box[2]) / 2 - px(15)
+        y = box[1] - px(72)
+        self.volume_panel.place(x=max(px(4), x), y=max(px(4), y),
                                 width=px(30), height=px(70))
         # lift() en un Canvas sube un elemento, no la ventana: se llama a Tcl.
         self.volume_panel.tk.call("raise", str(self.volume_panel))
@@ -1020,6 +1592,7 @@ class MiniPlayer:
         self.strip_volume_window = window
         self.strip_volume_panel = panel
         self._strip_volume_open = False
+        self._apply_mouse_passthrough(self._over_fullscreen_active)
 
     def toggle_strip_volume(self):
         if self._strip_volume_open:
@@ -1051,6 +1624,11 @@ class MiniPlayer:
         if not self._volume_dragging:
             self.hide_strip_volume()
 
+    def _hide_volume_when_idle(self):
+        """Igual en el deslizador de la tarjeta: no se cierra a media subida."""
+        if not self._volume_dragging:
+            self.hide_volume_panel()
+
     def _volume_fraction(self, event):
         widget = event.widget
         height = max(1, widget.winfo_height())
@@ -1065,12 +1643,14 @@ class MiniPlayer:
         self._volume_dragging = True
         self._volume = self._volume_fraction(event)
         self._paint_volume()
+        self._queue_volume(round(100 * self._volume))
 
     def _volume_move(self, event):
         if not self._volume_dragging:
             return
         self._volume = self._volume_fraction(event)
         self._paint_volume()
+        self._queue_volume(round(100 * self._volume))
 
     def _volume_release(self, event):
         if not self._volume_dragging:
@@ -1079,17 +1659,84 @@ class MiniPlayer:
         level = round(100 * self._volume_fraction(event))
         self._volume = level / 100
         self._paint_volume()
-        self._send("volume", level)
+        self._queue_volume(level)
         self._status_message(f"Volumen al {level}%.")
+
+    def _queue_volume(self, level):
+        """Manda el nivel al navegador al momento: el último valor manda.
+
+        Antes solo se enviaba al soltar el deslizador, así que el sonido no
+        seguía al dedo y parecía que fallaba. Si el arrastre va más rápido que
+        el navegador no interesan los pasos intermedios: solo el último.
+        """
+        self._volume_grace = time.monotonic() + VOLUME_GRACE
+        with self._volume_lock:
+            self._volume_target = max(0, min(100, int(level)))
+            if self._volume_sending:
+                return
+            self._volume_sending = True
+        threading.Thread(target=self._volume_worker, daemon=True,
+                         name="zero-mini-volume").start()
+
+    def _volume_worker(self):
+        """Un solo hilo por tanda de envíos: nunca se pisan dos peticiones."""
+        from core.zero_browser import zero_browser
+
+        try:
+            while True:
+                with self._volume_lock:
+                    level, self._volume_target = self._volume_target, None
+                    if level is None:
+                        # Se suelta el candado aquí dentro: si se hiciera fuera,
+                        # un nivel nuevo podría quedarse sin enviar.
+                        self._volume_sending = False
+                        return
+                started = time.monotonic()
+                try:
+                    reply = zero_browser.request("volume", value=level)
+                except Exception:
+                    reply = ("No pude cambiar el volumen de YouTube Music.", "error")
+                self._inbox.put(("volume", reply))
+                rest = VOLUME_MIN_INTERVAL - (time.monotonic() - started)
+                if rest > 0:
+                    time.sleep(rest)
+        except BaseException:
+            # El candado nunca se queda echado: si no, el volumen dejaría de
+            # obedecer al sondeo para siempre.
+            with self._volume_lock:
+                self._volume_sending = False
+                self._volume_target = None
+            raise
+
+    def _after_volume(self, reply):
+        message, status = reply if isinstance(reply, tuple) else ("", "error")
+        if status == "error":
+            # Un aviso por tanda: un solo arrastre puede mandar veinte pasos.
+            if message and message != self._volume_error:
+                self._volume_error = message
+                self._status_message(message)
+            return
+        self._volume_error = ""
+        self._volume_grace = time.monotonic() + VOLUME_GRACE
+
+    def _accept_polled_volume(self):
+        """Con el deslizador en marcha manda el valor local, no el sondeado."""
+        if self._volume_dragging or self._volume_sending:
+            return False
+        if self._volume_target is not None:
+            return False
+        return time.monotonic() >= self._volume_grace
 
     def _paint_volume(self):
         button = getattr(self, "strip_volume", None)
         if button is not None:
-            self.strip_canvas.itemconfigure(button, text=volume_glyph(self._volume, self._icon_theme))
+            self.strip_canvas.itemconfigure(
+                button, text=volume_glyph(self._volume, self._icon_theme))
         pip_button = getattr(self, "volume_button", None)
         if pip_button is not None:
             try:
-                pip_button.configure(text=volume_glyph(self._volume, self._icon_theme))
+                self.pip_canvas.itemconfigure(
+                    pip_button, text=volume_glyph(self._volume, self._icon_theme))
             except tk.TclError:
                 pass
         for panel, is_open in ((self.volume_panel, self._volume_open),
@@ -1134,7 +1781,8 @@ class MiniPlayer:
         glow = brighter(progress, 2.2, 45)
         self._rounded_rect(canvas, margin, margin, width - margin, height - margin,
                            s(11), fill=ui_theme.SURFACE, outline=ui_theme.BORDER)
-        canvas.create_text(width / 2, s(13), text=volume_glyph(level, self._icon_theme), fill=ui_theme.ACCENT,
+        canvas.create_text(width / 2, s(13) + self._volume_lift(s(14)),
+                           text=volume_glyph(level, self._icon_theme), fill=ui_theme.ACCENT,
                            font=(self._icon_family, s(14)))
         top_y, bottom_y = s(27), height - s(26)
         rail = s(4)
@@ -1177,14 +1825,15 @@ class MiniPlayer:
         self._stop_frames()
         self._stop_marquee()
         self._level.stop()
-        for job in (self._job, self._topmost_job):
+        self._set_high_timer(False)
+        for job in (self._job, self._topmost_job, self._fade_job, self._drain_job):
             if job is None:
                 continue
             try:
                 self.strip.after_cancel(job)
             except tk.TclError:
                 pass
-        self._job = self._topmost_job = None
+        self._job = self._topmost_job = self._fade_job = self._drain_job = None
         self._uninstall_foreground_hook()
         if self._wings is not None:
             self._wings.close()
@@ -1209,6 +1858,7 @@ class MiniPlayer:
         self._icon_step = info["step"]
         self._icon_bold = bool(info["bold"])
         self._icon_colour = info["colour"]
+        self._icon_accent = info["colour"]
 
     def _icon_font(self, size=None, *, scale=None):
         size = self._icon_size if size is None else size
@@ -1216,13 +1866,21 @@ class MiniPlayer:
         font = (self._icon_family, scale(size))
         return font + ("bold",) if self._icon_bold else font
 
-    def _icon(self, parent, text, command, size, *, font=None, family=None):
-        return tk.Button(
-            parent, text=text, command=command, bg=ui_theme.PANEL, fg=ui_theme.TEXT,
-            activebackground=ui_theme.SELECT, activeforeground=ui_theme.ACCENT,
-            bd=0, relief="flat", padx=0, pady=0, highlightthickness=0, takefocus=0,
-            cursor="hand2", font=(family or "Segoe UI Symbol", font or size),
-        )
+    def _volume_lift(self, points):
+        """Píxeles que hay que bajar el altavoz para dejarlo a nivel de la fila.
+
+        Solo hace falta cuando el tema usa una fuente de símbolos con el glifo
+        privado de la fuente de iconos: Windows lo dibuja con otra fuente y sale
+        unos píxeles alto. El emoji de Cyberpunk ya viene centrado.
+        """
+        style = ICON_THEMES.get(self._icon_theme, ICON_THEMES["fluent"])["volume"]
+        if style != "steps" or self._icon_family in ICON_FAMILIES:
+            return 0
+        try:
+            scaling = float(self._root.tk.call("tk", "scaling"))
+        except (tk.TclError, ValueError):
+            scaling = 4 / 3
+        return max(1, round(points * scaling * VOLUME_LIFT))
 
     def _build_strip(self):
         s = self.s
@@ -1234,8 +1892,9 @@ class MiniPlayer:
         self._bg_item = canvas.create_image(0, 0, anchor="nw")
         self.strip_cover = canvas.create_image(s(6), s(6), anchor="nw")
         self._title_font = tkfont.Font(root=self.strip, family="Segoe UI",
-                                       size=-max(9, s(9)), weight="bold")
-        self._artist_font = tkfont.Font(root=self.strip, family="Segoe UI", size=-max(8, s(8)))
+                                       size=-self._text_px(STRIP_TITLE_SIZE), weight="bold")
+        self._artist_font = tkfont.Font(root=self.strip, family="Segoe UI",
+                                        size=-self._text_px(STRIP_ARTIST_SIZE))
         self.strip_title = canvas.create_text(
             0, s(14), text="Sin reproducción", fill=ui_theme.TEXT,
             font=self._title_font, anchor="w",
@@ -1261,7 +1920,7 @@ class MiniPlayer:
         self.strip_copy = self._strip_button(g["copy"], self._copy_link, "copy")
         self.strip_volume = self._strip_button(
             volume_glyph(self._volume, self._icon_theme), self.toggle_strip_volume,
-            "volume", always=True)
+            "volume", always=True, lift=self._volume_lift(self.s(self._icon_size)))
         self.strip_open = self._strip_button(g["open"], self.toggle_pip, "open", always=True)
         self.strip_bar_track = canvas.create_line(0, s(46), self._strip_width, s(46),
                                                   fill=ui_theme.SURFACE, width=max(1, s(2)))
@@ -1277,6 +1936,8 @@ class MiniPlayer:
         self._enabled = False
         self._like = False
         self._shuffle = False
+        self._last_signature = None
+        self._pip_bar_items = None
         self._layout_strip()
 
     def _layout_strip(self):
@@ -1284,10 +1945,13 @@ class MiniPlayer:
         s = self.s
         canvas = self.strip_canvas
         width = self._strip_width
-        canvas.coords(self.strip_cover, s(6), s(6))
+        # Con el extremo semicircular la carátula se separa para que el arco no
+        # le coma la esquina.
+        canvas.coords(self.strip_cover, s(9) if self._rounded else s(6), s(6))
         step = s(self._icon_step)
         order = ("open", "copy", "volume", "like", "shuffle", "next", "play", "prev")
-        controls = len(order) * step + s(24)
+        controls = (s(12) if self._compact_fullscreen
+                    else len(order) * step + s(24))
         left = s(50)
         right = max(s(120), width - controls)
         self._text_x = left
@@ -1303,12 +1967,20 @@ class MiniPlayer:
                  "volume": self.strip_volume, "like": self.strip_like,
                  "shuffle": self.strip_shuffle, "next": self.strip_next,
                  "play": self.strip_play, "prev": self.strip_prev}
-        for index, key in enumerate(order):
-            canvas.coords(items[key], right_edge - index * step, s(24))
-        canvas.coords(self.strip_bar_track, 0, s(46), width, s(46))
-        canvas.coords(self.strip_bar, 0, s(46), 0, s(46))
+        for item in items.values():
+            canvas.itemconfigure(item,
+                                 state="hidden" if self._compact_fullscreen else "normal")
+        if not self._compact_fullscreen:
+            volume_lift = self._volume_lift(s(self._icon_size))
+            for index, key in enumerate(order):
+                canvas.coords(items[key], right_edge - index * step,
+                              s(24) + (volume_lift if key == "volume" else 0))
+        left_span, right_span = self._strip_bar_span()
+        canvas.coords(self.strip_bar_track, left_span, s(46), right_span, s(46))
+        canvas.coords(self.strip_bar, left_span, s(46), left_span, s(46))
 
-    def _strip_button(self, text, command, tag, *, size=None, always=False, family=None):
+    def _strip_button(self, text, command, tag, *, size=None, always=False, family=None,
+                      lift=0):
         canvas = self.strip_canvas
         s = self.s
         if family:
@@ -1317,7 +1989,7 @@ class MiniPlayer:
                 font = font + ("bold",)
         else:
             font = self._icon_font(size)
-        item = canvas.create_text(0, s(24), text=text, fill=self._strip_button_colour(),
+        item = canvas.create_text(0, s(24) + lift, text=text, fill=self._strip_button_colour(),
                                   font=font, anchor="center", tags=(f"strip-{tag}",),
                                   activefill=ui_theme.ACCENT)
         handler = (lambda _event, call=command: call()) if always else (
@@ -1328,8 +2000,8 @@ class MiniPlayer:
         return item
 
     def _strip_button_colour(self):
-        """Color de reposo de los iconos: el del juego si lo tiene, si no el normal."""
-        return self._icon_colour or ui_theme.TEXT
+        """Color de reposo de los iconos: el de la portada y, si no hay, el del juego."""
+        return self._icon_accent or ui_theme.TEXT
 
     def _press(self, command):
         if self._enabled:
@@ -1337,6 +2009,9 @@ class MiniPlayer:
 
     def strip_text(self, item):
         return self.strip_canvas.itemcget(item, "text")
+
+    def pip_text(self, item):
+        return self.pip_canvas.itemcget(item, "text")
 
     # ------------------------------------------------------------- carrusel ---
     def _apply_text(self, title, artist):
@@ -1353,16 +2028,22 @@ class MiniPlayer:
         # La segunda copia queda siempre vacía: el carrusel enseña un solo trozo
         # del texto, así que nunca puede haber dos textos superpuestos.
         canvas.itemconfigure(second, text="")
-        changed = state.get("text") != text
+        changed = state.get("text") != text or state.get("font") != font
         state.update({"text": text, "font": font, "colour": colour, "y": y})
         if changed:
             state["index"] = 0
-            state["hold"] = 0
+            state["offset"] = 0.0
+            state["hold"] = 0.0
+            state["main_text"] = None
+            state["next_text"] = None
         canvas.itemconfigure(main, fill=colour)
+        canvas.itemconfigure(second, fill=colour)
         canvas.coords(main, self._text_x, y)
         if not text or font.measure(text) <= self._text_max:
             state["active"] = False
             canvas.itemconfigure(main, text=text)
+            state["main_text"] = text
+            state["next_text"] = ""
             return
         state["active"] = True
         state["count"] = self._window_chars(text, font, self._text_max)
@@ -1380,23 +2061,38 @@ class MiniPlayer:
         return max(1, count)
 
     def _draw_window(self, key, item):
-        """Pinta el trozo visible del texto, con puntos si corta por algún lado."""
+        """Pinta el trozo visible del texto y el carácter que entra por la derecha."""
         state = self._marquees[key]
+        canvas = self.strip_canvas
         text, font = state.get("text", ""), state["font"]
         count = max(1, int(state.get("count", 1)))
         index = max(0, min(int(state.get("index", 0)), max(0, len(text) - 1)))
+        offset = float(state.get("offset", 0.0))
         piece = text[index:index + count]
         while piece and font.measure("…" + piece + "…") > self._text_max:
             piece = piece[:-1]
         if not piece:
             piece = text[index:index + 1]
         head = "…" if index > 0 else ""
-        tail = "…" if index + len(piece) < len(text) else ""
-        self.strip_canvas.itemconfigure(item, text=head + piece + tail)
+        main_text = head + piece
+        x = self._text_x - offset
+        if state.get("main_text") != main_text:
+            canvas.itemconfigure(item, text=main_text)
+            state["main_text"] = main_text
+        canvas.coords(item, x, state.get("y", 0))
+        second = self.strip_title_next if key == "title" else self.strip_artist_next
+        following = text[index + len(piece)] if index + len(piece) < len(text) else ""
+        if state.get("next_text") != following:
+            canvas.itemconfigure(second, text=following,
+                                 fill=state.get("colour", ui_theme.TEXT))
+            state["next_text"] = following
+        if following:
+            canvas.coords(second, x + font.measure(main_text), state.get("y", 0))
 
     def _start_marquee(self):
         if self._marquee_job is None and any(s.get("active") for s in self._marquees.values()):
-            self._marquee_job = self.strip.after(MARQUEE_MS, self._marquee_tick)
+            self._marquee_last = time.monotonic()
+            self._marquee_job = self.strip.after(MARQUEE_TICK_MS, self._marquee_tick)
 
     def _stop_marquee(self):
         job, self._marquee_job = self._marquee_job, None
@@ -1409,28 +2105,44 @@ class MiniPlayer:
     def _marquee_tick(self):
         # Cancela un turno pendiente (llamada manual o doble planificación).
         self._stop_marquee()
-        canvas = self.strip_canvas
+        now = time.monotonic()
+        dt = min(0.1, max(0.0, now - (self._marquee_last or now)))
+        self._marquee_last = now
         moving = False
         for key, item in (("title", self.strip_title), ("artist", self.strip_artist)):
             state = self._marquees[key]
             if not state.get("active"):
                 continue
             moving = True
-            total = len(state.get("text", ""))
-            last = max(0, total - int(state.get("count", 1)))
-            index = int(state.get("index", 0))
+            text = state.get("text", "")
+            count = max(1, int(state.get("count", 1)))
+            last = max(0, len(text) - count)
+            index = max(0, min(int(state.get("index", 0)), last))
+            offset = float(state.get("offset", 0.0))
             if index >= last:
-                state["hold"] = int(state.get("hold", 0)) + 1
-                if state["hold"] >= MARQUEE_HOLD:
-                    state["hold"] = 0
-                    index = 0
+                state["hold"] = float(state.get("hold", 0.0)) + dt
+                if state["hold"] >= MARQUEE_HOLD * self._marquee_ms / 1000.0:
+                    state["hold"] = 0.0
+                    index = offset = 0
+                else:
+                    index, offset = last, 0.0
             else:
-                index += 1
+                first = text[index:index + 1] or "M"
+                char_width = max(1.0, state["font"].measure(first))
+                offset += char_width * dt / max(0.02, self._marquee_ms / 1000.0)
+                while offset >= char_width and index < last:
+                    offset -= char_width
+                    index += 1
+                    first = text[index:index + 1] or "M"
+                    char_width = max(1.0, state["font"].measure(first))
+                if index >= last:
+                    offset = 0.0
+                state["hold"] = 0.0
             state["index"] = index
-            canvas.coords(item, self._text_x, state.get("y", 0))
+            state["offset"] = offset
             self._draw_window(key, item)
         if moving:
-            self._marquee_job = self.strip.after(MARQUEE_MS, self._marquee_tick)
+            self._marquee_job = self.strip.after(MARQUEE_TICK_MS, self._marquee_tick)
 
     def _set_icon_theme(self, theme):
         """Cambia el juego de símbolos sin reiniciar: textos, fuentes y huecos."""
@@ -1451,18 +2163,21 @@ class MiniPlayer:
                 canvas.itemconfigure(item, text=text, font=font)
             except tk.TclError:
                 return
-        pip_font = (self._icon_family, self.px(self._icon_size + 1)) + (
-            ("bold",) if self._icon_bold else ())
-        for widget, text in ((self.back, g["prev"]), (self.play, g["play"]),
-                             (self.forward, g["next"]), (self.shuffle, g["shuffle"]),
-                             (self.like, g["heart"]), (self.copy, g["copy"]),
-                             (self.volume_button, volume_glyph(self._volume, theme)),
-                             (self.pip_close, g["close"])):
+        pip_font = self._pip_icon_font()
+        pip = self.pip_canvas
+        for key, item, text in (("back", self.back, g["prev"]), ("play", self.play, g["play"]),
+                                ("forward", self.forward, g["next"]),
+                                ("shuffle", self.shuffle, g["shuffle"]),
+                                ("like", self.like, g["heart"]), ("copy", self.copy, g["copy"]),
+                                ("volume", self.volume_button,
+                                 volume_glyph(self._volume, theme)),
+                                ("close", self.pip_close, g["close"])):
             try:
-                widget.configure(text=text, font=pip_font)
-            except (tk.TclError, AttributeError):
+                pip.itemconfigure(item, text=text, font=pip_font)
+            except tk.TclError:
                 pass
         self._layout_strip()
+        self._place_pip_controls()
         self._set_enabled(self._enabled)
         self._paint_volume()
 
@@ -1503,8 +2218,43 @@ class MiniPlayer:
                                        variable=icons_value,
                                        command=lambda chosen=key: self._set_icon_theme_saved(chosen))
         menu.add_cascade(label="Símbolos", menu=icons_menu)
-        menu.tk_popup(event.x_root, event.y_root)
-        menu.grab_release()
+        # Los menús de Windows son ventanas normales: la barra, que siempre va
+        # encima, tapaba la lista, y el vigilante de 16 ms volvía a subir la
+        # barra en cuanto el menú la cubría. Mientras el menú está abierto, la
+        # barra pierde «siempre encima» y el vigilante se aparta.
+        self._menu_open = True
+        self._set_topmost_windows(False)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._menu_open = False
+            try:
+                menu.grab_release()
+                menu.destroy()
+            except tk.TclError:
+                pass
+            self._set_topmost_windows(True)
+            self._raise_all()
+
+    def _set_topmost_windows(self, topmost):
+        """Pone o quita «siempre encima» a la barra, la PiP y sus degradados."""
+        for window in (self.strip, self.pip):
+            try:
+                window.attributes("-topmost", bool(topmost))
+            except tk.TclError:
+                pass
+        if self._wings is None:
+            return
+        try:
+            import win32con
+            import win32gui
+
+            order = win32con.HWND_TOPMOST if topmost else win32con.HWND_NOTOPMOST
+            win32gui.SetWindowPos(self._wings.hwnd, order, 0, 0, 0, 0,
+                                  win32con.SWP_NOMOVE | win32con.SWP_NOSIZE
+                                  | win32con.SWP_NOACTIVATE)
+        except Exception:
+            pass
 
     def _set_pattern(self, name):
         if name not in album_backdrop.PATTERNS or name == self._pattern:
@@ -1545,84 +2295,268 @@ class MiniPlayer:
 
     # --------------------------------------------------------------- PiP ui ---
     def _build_pip(self):
-        px = self.px
-        shell = self.pip_shell = tk.Frame(
-            self.pip, bg=ui_theme.PANEL, highlightbackground=ui_theme.BORDER, highlightthickness=1)
-        shell.pack(fill="both", expand=True)
-        # Capa de cristal: copia difuminada de lo que hay detrás del panel.
-        self.glass = tk.Label(shell, bd=0, highlightthickness=0)
-        self.glass.place(x=0, y=0, relwidth=1.0, relheight=1.0)
-        self.glass.lower()
+        px = self._pip_px
+        # Todo va en un solo lienzo: el fondo es la misma imagen del álbum que
+        # la barra y los textos se pintan encima, así no hay parches opacos ni
+        # huecos de un color distinto al del fondo.
+        canvas = self.pip_canvas = tk.Canvas(
+            self.pip, width=px(PIP_WIDTH), height=px(PIP_HEIGHT),
+            bg=ui_theme.PANEL, highlightthickness=0, bd=0,
+        )
+        canvas.pack(fill="both", expand=True)
+        self._pip_bg = canvas.create_image(0, 0, anchor="nw")
 
-        self.cover = tk.Label(shell, bg=ui_theme.SURFACE, bd=0)
-        self.cover.place(x=px(10), y=px(10), width=px(58), height=px(58))
+        self._pip_cover_x = px(12)
+        self._pip_cover_y = px(32)
+        self._pip_cover_side = px(106)
+        self._pip_cover_card = self._rounded_rect(
+            canvas, self._pip_cover_x, self._pip_cover_y,
+            self._pip_cover_x + self._pip_cover_side,
+            self._pip_cover_y + self._pip_cover_side, px(10),
+            fill=ui_theme.SURFACE, outline="")
+        self.pip_cover = canvas.create_image(self._pip_cover_x, self._pip_cover_y,
+                                            anchor="nw")
+        self._pip_cover_note = canvas.create_text(
+            self._pip_cover_x + self._pip_cover_side / 2,
+            self._pip_cover_y + self._pip_cover_side / 2,
+            text="\u266b", fill=ui_theme.MUTED, font=("Segoe UI Symbol", px(34)))
 
-        close = self.pip_close = tk.Label(shell, text=self._glyphs["close"], bg=ui_theme.PANEL,
-                                          fg=ui_theme.MUTED,
-                                          font=self._icon_font(10, scale=px), cursor="hand2")
-        close.place(relx=1.0, x=-px(7), y=px(3), anchor="ne")
-        close.bind("<Button-1>", lambda _event: self.hide_pip())
+        self._pip_title_font = tkfont.Font(root=self.pip, family="Segoe UI",
+                                           size=self._text_pt(PIP_TITLE_SIZE), weight="bold")
+        self._pip_artist_font = tkfont.Font(root=self.pip, family="Segoe UI",
+                                            size=self._text_pt(PIP_ARTIST_SIZE))
+        self._pip_time_font = tkfont.Font(root=self.pip, family="Segoe UI",
+                                          size=self._text_pt(PIP_TIME_SIZE))
+        # Imagen a la izquierda y, a su derecha, texto y controles en columna.
+        self._pip_text_x = px(130)
+        self._pip_text_width = px(PIP_WIDTH) - self._pip_text_x - px(12)
+        # La ✕ ocupa la esquina: el título no puede meterse debajo.
+        self._pip_title_width = self._pip_text_width - px(26)
+        self.title = canvas.create_text(self._pip_text_x, px(22), anchor="nw",
+                                        text="Sin reproducción", fill=ui_theme.TEXT,
+                                        font=self._pip_title_font)
+        self.artist = canvas.create_text(self._pip_text_x, px(44), anchor="nw",
+                                         text="Abre YouTube Music en el navegador de Zero",
+                                         fill=ui_theme.MUTED, font=self._pip_artist_font)
 
-        self.title = tk.Label(shell, text="Sin reproducción", bg=ui_theme.PANEL, fg=ui_theme.TEXT,
-                              font=("Segoe UI", px(10), "bold"), anchor="center")
-        self.title.place(x=px(78), y=px(10), relwidth=1.0, width=-(px(78) + px(24)), height=px(18))
-        self.artist = tk.Label(shell, text="Abre YouTube Music en el navegador de Zero",
-                               bg=ui_theme.PANEL, fg=ui_theme.MUTED, font=("Segoe UI", px(9)),
-                               anchor="center")
-        self.artist.place(x=px(78), y=px(29), relwidth=1.0, width=-(px(78) + px(22)), height=px(16))
+        self.elapsed = canvas.create_text(self._pip_text_x, px(64), anchor="nw",
+                                          text="0:00", fill=ui_theme.MUTED,
+                                          font=self._pip_time_font)
+        self.total = canvas.create_text(px(PIP_WIDTH) - px(12), px(64), anchor="ne",
+                                        text="0:00", fill=ui_theme.MUTED,
+                                        font=self._pip_time_font)
 
-        self.elapsed = tk.Label(shell, text="0:00", bg=ui_theme.PANEL, fg=ui_theme.MUTED,
-                                font=("Segoe UI", px(8)), anchor="w")
-        self.elapsed.place(x=px(78), y=px(46), width=px(44), height=px(14))
-        self.total = tk.Label(shell, text="0:00", bg=ui_theme.PANEL, fg=ui_theme.MUTED,
-                              font=("Segoe UI", px(8)), anchor="e")
-        self.total.place(relx=1.0, x=-px(12), y=px(46), width=px(44), height=px(14), anchor="ne")
+        self._pip_bar_rect = (self._pip_text_x, px(84),
+                              px(PIP_WIDTH) - px(12), px(100))
+        self.pip_close = canvas.create_text(px(PIP_WIDTH) - px(8), px(5), anchor="ne",
+                                            text=self._glyphs["close"], fill=ui_theme.MUTED,
+                                            font=self._icon_font(10, scale=px),
+                                            tags=("pip-close",))
+        canvas.tag_bind("pip-close", "<Button-1>", lambda _event: self.hide_pip())
+        self._hover_tag(canvas, "pip-close")
 
-        self.bar = tk.Canvas(shell, bg=ui_theme.PANEL, height=px(6), highlightthickness=0, bd=0)
-        self.bar.place(x=px(78), y=px(62), relwidth=1.0, width=-(px(78) + px(12)), height=px(8))
-        self.bar.bind("<ButtonPress-1>", self._bar_press)
-        self.bar.bind("<B1-Motion>", self._bar_move)
-        self.bar.bind("<ButtonRelease-1>", self._bar_release)
-
-        row = self.pip_row = tk.Frame(shell, bg=ui_theme.PANEL)
-        row.place(x=px(8), y=px(80), relwidth=1.0, width=-px(16), height=px(30))
         g = self._glyphs
-        size = px(self._icon_size + 1)
-        self.back = self._icon(row, g["prev"], lambda: self._send("previous"), size,
-                               family=self._icon_family)
-        self.play = self._icon(row, g["play"], self._toggle_play, size,
-                               family=self._icon_family)
-        self.forward = self._icon(row, g["next"], lambda: self._send("next"), size,
-                                  family=self._icon_family)
-        self.shuffle = self._icon(row, g["shuffle"], lambda: self._send("shuffle"), size,
-                                  family=self._icon_family)
-        self.like = self._icon(row, g["heart"], lambda: self._send("like"), size,
-                               family=self._icon_family)
-        self.copy = self._icon(row, g["copy"], self._copy_link, size,
-                               family=self._icon_family)
-        self.volume_button = self._icon(row, volume_glyph(self._volume, self._icon_theme),
-                                        self.toggle_volume_panel, size,
-                                        family=self._icon_family)
-        for button in (self.back, self.play, self.forward, self.shuffle, self.like,
-                       self.volume_button, self.copy):
-            button.pack(side="left", padx=(0, px(7)))
+        self._pip_buttons = {}
+        controls = (("back", g["prev"], lambda: self._send("previous")),
+                    ("play", g["play"], self._toggle_play),
+                    ("forward", g["next"], lambda: self._send("next")),
+                    ("shuffle", g["shuffle"], lambda: self._send("shuffle")),
+                    ("like", g["heart"], lambda: self._send("like")),
+                    ("copy", g["copy"], self._copy_link),
+                    ("volume", volume_glyph(self._volume, self._icon_theme),
+                     self.toggle_volume_panel))
+        for key, text, command in controls:
+            item = canvas.create_text(
+                0, 0, text=text, anchor="center",
+                fill=self._pip_icon_colour(), font=self._pip_icon_font(),
+                tags=(f"pip-{key}",))
+            canvas.tag_bind(f"pip-{key}", "<Button-1>",
+                            lambda _event, call=command: self._press(call))
+            self._hover_tag(canvas, f"pip-{key}")
+            self._pip_buttons[key] = item
+        self.back = self._pip_buttons["back"]
+        self.play = self._pip_buttons["play"]
+        self.forward = self._pip_buttons["forward"]
+        self.shuffle = self._pip_buttons["shuffle"]
+        self.like = self._pip_buttons["like"]
+        self.copy = self._pip_buttons["copy"]
+        self.volume_button = self._pip_buttons["volume"]
+        self._place_pip_controls()
 
-        # Volumen vertical: aparece al pulsar «Vol».
-        self.volume_panel = tk.Canvas(self.pip_shell, width=px(30), height=px(104),
+        # Volumen vertical: aparece al pulsar el altavoz.
+        self.volume_panel = tk.Canvas(canvas, width=px(30), height=px(104),
                                       bg=ui_theme.PANEL, highlightthickness=px(1), bd=0,
                                       highlightbackground=ui_theme.BORDER)
         self.volume_panel.bind("<ButtonPress-1>", self._volume_press)
         self.volume_panel.bind("<B1-Motion>", self._volume_move)
         self.volume_panel.bind("<ButtonRelease-1>", self._volume_release)
-        self.volume_panel.bind("<Leave>", lambda _event: self.hide_volume_panel())
+        self.volume_panel.bind("<Leave>", lambda _event: self._hide_volume_when_idle())
         self._volume_open = False
 
-        for widget in (self.cover, self.title, self.artist):
-            widget.bind("<ButtonPress-1>", self._start_drag)
-            widget.bind("<B1-Motion>", self._drag)
+        # Arrastrar: la barra de progreso busca; todo lo demás mueve la ventana.
+        canvas.bind("<ButtonPress-1>", self._pip_press)
+        canvas.bind("<B1-Motion>", self._pip_motion)
+        canvas.bind("<ButtonRelease-1>", self._pip_release)
+        # El filo de la tarjeta redimensiona, como el borde de una ventana.
+        canvas.bind("<Motion>", self._pip_hover)
+        canvas.bind("<Leave>", lambda _event: self._pip_cursor(""))
 
         self._paint_bar(0.0)
         self._set_enabled(False)
+
+    def _hover_tag(self, canvas, tag):
+        canvas.tag_bind(tag, "<Enter>", lambda _event: canvas.configure(cursor="hand2"))
+        canvas.tag_bind(tag, "<Leave>", lambda _event: canvas.configure(cursor=""))
+
+    def _pip_icon_font(self):
+        return (self._icon_family, self._pip_px(self._icon_size + 1)) + (
+            ("bold",) if self._icon_bold else ())
+
+    def _pip_icon_colour(self):
+        return self._icon_accent or ui_theme.TEXT
+
+    def _place_pip_controls(self):
+        """Coloca la fila de botones de la tarjeta con el altavoz ya nivelado."""
+        px = self._pip_px
+        lift = self._volume_lift(px(self._icon_size + 1))
+        for index, key in enumerate(("back", "play", "forward", "shuffle", "like", "copy",
+                                     "volume")):
+            item = self._pip_buttons.get(key)
+            if item is None:
+                continue
+            y = px(134) + (lift if key == "volume" else 0)
+            self.pip_canvas.coords(item, px(144) + index * px(28), y)
+
+    def _pip_in_bar(self, y):
+        return self._pip_bar_rect[1] <= y <= self._pip_bar_rect[3]
+
+    def _pip_press(self, event):
+        edges = self._pip_edge_at(event)
+        if edges:
+            self._start_resize(event, edges)
+            return
+        if self._pip_in_bar(event.y):
+            self._seeking_bar = True
+            self._bar_press(event)
+            return
+        self._seeking_bar = False
+        self._start_drag(event)
+
+    def _pip_motion(self, event):
+        if self._resize_edges is not None:
+            self._resize_pip(event)
+            return
+        if self._seeking_bar:
+            self._bar_move(event)
+        else:
+            self._drag(event)
+
+    def _pip_release(self, event):
+        if self._resize_edges is not None:
+            self._finish_resize()
+            return
+        if self._seeking_bar:
+            self._seeking_bar = False
+            self._bar_release(event)
+        else:
+            self._end_drag(event)
+
+    # ---------------------------------------------------------- redimension ---
+    def _pip_grip(self):
+        """Ancho del filo donde se agarra la tarjeta para cambiar el tamaño."""
+        return max(6, self._pip_px(9))
+
+    def _pip_edge_at(self, event):
+        """Qué bordes está tocando el puntero, si está en el filo de la tarjeta."""
+        width, height = self._pip_size()
+        grip = self._pip_grip()
+        x, y = float(event.x), float(event.y)
+        edges = (x <= grip, x >= width - grip, y <= grip, y >= height - grip)
+        if not any(edges):
+            return None
+        # En la ✕ manda el botón de cerrar, no el redimensionado.
+        current = self.pip_canvas.find_withtag("current")
+        if current and "pip-close" in self.pip_canvas.gettags(current[0]):
+            return None
+        return edges
+
+    @staticmethod
+    def _resize_cursor(edges):
+        left, right, top, bottom = edges
+        if (left or right) and (top or bottom):
+            return "size_nwse" if (left and top) or (right and bottom) else "size_nesw"
+        return "size_we" if (left or right) else "size_ns"
+
+    def _pip_cursor(self, cursor):
+        try:
+            if str(self.pip_canvas.cget("cursor")) != cursor:
+                self.pip_canvas.configure(cursor=cursor)
+        except tk.TclError:
+            pass
+
+    def _pip_hover(self, event):
+        """Cambia el puntero cuando se pasa por el filo, como en una ventana."""
+        edges = self._pip_edge_at(event)
+        if edges:
+            self._pip_cursor(self._resize_cursor(edges))
+        elif str(self.pip_canvas.cget("cursor")) in RESIZE_CURSORS:
+            self._pip_cursor("")
+
+    def _start_resize(self, event, edges):
+        self._resize_edges = edges
+        self._pip_scale_start = self._pip_scale
+        width, height = self._pip_size()
+        x, y = self._pip_position()
+        self._resize_start = (event.x_root, event.y_root, x, y, width, height)
+        self._seeking_bar = False
+
+    def _resize_pip(self, event):
+        """Cambia el tamaño como una ventana: el borde opuesto se queda quieto."""
+        if self._resize_edges is None or self._resize_start is None:
+            return
+        left, right, top, bottom = self._resize_edges
+        start_x, start_y, x0, y0, width0, height0 = self._resize_start
+        ratios = []
+        if left or right:
+            delta = (event.x_root - start_x) * (1 if right else -1)
+            ratios.append((width0 + delta) / max(1.0, float(width0)))
+        if top or bottom:
+            delta = (event.y_root - start_y) * (1 if bottom else -1)
+            ratios.append((height0 + delta) / max(1.0, float(height0)))
+        if not ratios:
+            return
+        # La tarjeta es proporcional: se escala igual en los dos ejes.
+        scale = max(PIP_SCALE_MIN, min(PIP_SCALE_MAX, self._pip_scale_start * max(ratios)))
+        percent = int(round(scale * 100))
+        if percent == round(self._pip_scale * 100):
+            return
+        width = round(PIP_WIDTH * self._factor * scale)
+        height = round(PIP_HEIGHT * self._factor * scale)
+        x = x0 + width0 - width if left else x0
+        y = y0 + height0 - height if top else y0
+        self._apply_pip_scale(percent, position=(x, y), settle=False)
+
+    def _finish_resize(self):
+        self._resize_edges = None
+        self._resize_start = None
+        self._pip_scale_start = None
+        # Se rehace el lienzo una vez para dejar las posiciones exactas (los
+        # pasos del arrastre acumulan medio píxel de redondeo).
+        self._apply_pip_scale(int(round(self._pip_scale * 100)),
+                              position=self._pip_position())
+        # El tamaño elegido con el ratón es el nuevo tamaño de la tarjeta.
+        app_settings.save_settings(
+            {"mini_player_pip_scale": int(round(self._pip_scale * 100))})
+
+    def _fit_text(self, text, font, width):
+        """Recorta con puntos suspensivos lo que no cabe en su hueco."""
+        text = " ".join(str(text or "").split())
+        if font.measure(text) <= width:
+            return text
+        piece = text
+        while piece and font.measure(piece + "…") > width:
+            piece = piece[:-1]
+        return (piece + "…") if piece else ""
 
     # -------------------------------------------------------------- actions ---
     def _start_drag(self, event):
@@ -1637,6 +2571,10 @@ class MiniPlayer:
         x = origin[0] + event.x_root - start[0]
         y = origin[1] + event.y_root - start[1]
         self.pip.geometry(f"+{x}+{y}")
+
+    def _end_drag(self, _event=None):
+        self._drag_from = None
+        self._drag_origin = None
 
     def _toggle_play(self):
         self._send("pause" if self._state.get("playing") else "resume")
@@ -1679,7 +2617,9 @@ class MiniPlayer:
             return
         self._update_visibility()
         self._drain()
-        if not self._busy:
+        # Mientras se arrastra el volumen no se sondea: el canal es uno y así el
+        # sonido va detrás del dedo sin esperar a la lectura de estado.
+        if not self._busy and not self._volume_dragging:
             self._busy = True
             threading.Thread(target=self._poll, daemon=True, name="zero-mini-poll").start()
         self._job = self.strip.after(POLL_MS, self._tick)
@@ -1695,10 +2635,10 @@ class MiniPlayer:
                 self._apply(payload)
             elif kind == "action":
                 self._after_action(payload)
+            elif kind == "volume":
+                self._after_volume(payload)
             elif kind == "cover":
                 self._set_cover(*payload)
-            elif kind == "frames":
-                self._set_frames(*payload)
             elif kind == "backdrop":
                 self._rebuild_backdrop()
                 self._paint_chrome()
@@ -1743,20 +2683,86 @@ class MiniPlayer:
         paused = bool(state.get("paused"))
         duration = float(state.get("duration") or 0.0)
         position = float(state.get("position") or 0.0)
-        self.title.configure(text=title[:42] if title else "Sin reproducción")
         artist = self._status or str(state.get("artist") or "").strip() or "YouTube Music"
+        previous_position = self._last_position
+        self._last_position = position
+        # Al terminar, el navegador puede mantener la barra llena mientras
+        # carga la siguiente pista. Se recuerda ese estado hasta que llegue
+        # una posición del principio.
+        if duration > 0 and position >= duration - TRACK_END_GRACE and not playing and not paused:
+            self._awaiting_next = True
+        elif self._awaiting_next and (paused or position <= 2.0
+                                      or position < duration - TRACK_END_GRACE):
+            self._awaiting_next = False
+        # Si la posición vuelve al principio, hay canción nueva aunque el id
+        # tarde en cambiar (o se repita la misma pista).
+        rewound = (previous_position >= max(1.0, duration - 5.0) and position <= 2.0
+                   and time.monotonic() >= self._seek_grace_until)
+        new_song = self._is_new_song(state, title)
+        if rewound and not new_song:
+            new_song = True
+            self._song_key = str(state.get("id") or "").strip() or title
+        if new_song:
+            # El navegador tarda un instante en reiniciar el vídeo: durante uno
+            # o dos sondeos siguen llegando la posición y la duración de la
+            # canción anterior. Se fija la posición en cero también en el
+            # estado: al recargar la portada, _rebuild_backdrop vuelve a pintar
+            # la barra con _bar_value() y, si no, usaría la posición vieja.
+            self._awaiting_next = False
+            position = 0.0
+            state = {**state, "position": 0.0}
+            self._state = state
+            self._seeking = None
+            self._seeking_bar = False
+            if self._seen_song:
+                # Cambio real de canción: mantener la barra a cero hasta que el
+                # navegador informe de una posición del principio.
+                self._fresh_until = time.monotonic() + NEW_SONG_GRACE
+            self._seen_song = True
+            _forget_state()
+            self._refresh_state()
+        elif self._fresh_until:
+            if position <= 2.0:
+                self._fresh_until = 0.0
+            elif time.monotonic() < self._fresh_until:
+                position = 0.0
+                state = {**state, "position": 0.0}
+                self._state = state
+            else:
+                self._fresh_until = 0.0
+        signature = (title, artist, playing, paused, duration,
+                     bool(state.get("liked")), bool(state.get("shuffle")),
+                     state.get("volume"), str(state.get("art") or ""), self._status)
+        if not new_song and signature == self._last_signature:
+            # Solo cambió la posición: se actualiza el reloj y la barra sin
+            # volver a medir textos, portada ni botones (eso causaba tirones
+            # cada 0,7 s en el fondo).
+            fraction = self._display_fraction(position, duration, playing)
+            if self._seeking is not None:
+                fraction = self._seeking
+            fraction = max(0.0, min(1.0, fraction))
+            self.pip_canvas.itemconfigure(self.elapsed, text=clock(position))
+            self._paint_bar(fraction)
+            self._paint_strip_bar(fraction)
+            return
+        self._last_signature = signature
         self._apply_text(title or "Sin reproducción", artist)
-        line = str(state.get("artist") or "").strip()
-        self.artist.configure(text=self._status or line or "YouTube Music en el navegador de Zero")
         g = self._glyphs
-        self.play.configure(text=g["pause"] if playing else g["play"])
+        pip = self.pip_canvas
+        pip.itemconfigure(self.title, text=self._fit_text(
+            title or "Sin reproducción", self._pip_title_font, self._pip_title_width))
+        pip.itemconfigure(self.artist, text=self._fit_text(
+            self._status or str(state.get("artist") or "").strip()
+            or "YouTube Music en el navegador de Zero",
+            self._pip_artist_font, self._pip_text_width))
+        pip.itemconfigure(self.play, text=g["pause"] if playing else g["play"])
         self.strip_canvas.itemconfigure(self.strip_play, text=g["pause"] if playing else g["play"])
-        self.like.configure(text=g["heart_on"] if state.get("liked") else g["heart"])
+        pip.itemconfigure(self.like, text=g["heart_on"] if state.get("liked") else g["heart"])
         self.strip_canvas.itemconfigure(self.strip_like,
                                         text=g["heart_on"] if state.get("liked") else g["heart"])
-        self.elapsed.configure(text=clock(position))
-        self.total.configure(text=clock(duration))
-        fraction = (position / duration) if duration > 0 else 0.0
+        pip.itemconfigure(self.elapsed, text=clock(position))
+        pip.itemconfigure(self.total, text=clock(duration))
+        fraction = self._display_fraction(position, duration, playing)
         if self._seeking is not None:
             fraction = self._seeking
         fraction = max(0.0, min(1.0, fraction))
@@ -1765,22 +2771,51 @@ class MiniPlayer:
         self._like = bool(state.get("liked"))
         self._shuffle = bool(state.get("shuffle"))
         volume = state.get("volume")
-        if not self._volume_dragging and isinstance(volume, (int, float)):
+        if isinstance(volume, (int, float)) and self._accept_polled_volume():
             self._volume = max(0.0, min(1.0, float(volume) / 100))
             self._paint_volume()
         self._set_enabled(bool(title) and (playing or paused))
-        self._load_cover(str(state.get("art") or ""))
+        art = str(state.get("art") or "").strip()
+        if art:
+            self._load_cover(art)
+        elif not title:
+            self._clear_cover()
+
+    def _is_new_song(self, state, title):
+        """¿Cambió la canción? Entonces el reloj y el fondo empiezan de cero."""
+        video = str(state.get("id") or "").strip()
+        # El identificador del vídeo manda: el título cambia con adornos («• 2026»)
+        # y un cambio de texto no puede reiniciar el reloj una y otra vez.
+        key = video or title
+        if not key:
+            self._song_key = None
+            return False
+        if key == self._song_key:
+            return False
+        self._song_key = key
+        return True
+
+    def _drain_soon(self):
+        """Recoge la respuesta pedida por adelantado, si la ventana sigue viva."""
+        self._drain_job = None
+        if self.alive:
+            self._drain()
+
+    def _refresh_state(self):
+        """Pide el estado ya: en un cambio de canción no vale esperar 0,7 s."""
+        if self._busy or not self._needs_frames():
+            return
+        self._busy = True
+        threading.Thread(target=self._poll, daemon=True, name="zero-mini-poll").start()
+        # El sondeo normal solo recoge la respuesta cada 0,7 s: se hace antes.
+        self._drain_job = self.strip.after(200, self._drain_soon)
 
     def _set_enabled(self, enabled):
         self._enabled = enabled
-        state = "normal" if enabled else "disabled"
+        # Con un juego de símbolos con color propio (cyberpunk) los iconos de la
+        # PiP llevan el mismo tono que los de la barra.
+        idle = self._pip_icon_colour() if enabled else ui_theme.MUTED
         text = ui_theme.TEXT if enabled else ui_theme.MUTED
-        for button in (self.back, self.play, self.forward, self.copy):
-            button.configure(state=state, fg=text, disabledforeground=ui_theme.MUTED)
-        liked = ui_theme.SIGNAL if self._like else text
-        self.like.configure(state=state, fg=liked, disabledforeground=ui_theme.MUTED)
-        shuffled = ui_theme.ACCENT if self._shuffle else text
-        self.shuffle.configure(state=state, fg=shuffled, disabledforeground=ui_theme.MUTED)
         canvas = self.strip_canvas
         for key, item in self._strip_buttons.items():
             colour = self._strip_button_colour() if enabled else ui_theme.MUTED
@@ -1793,46 +2828,85 @@ class MiniPlayer:
         # El volumen siempre se puede tocar: su icono no se apaga.
         canvas.itemconfigure(self.strip_volume, fill=self._strip_button_colour()
                              if enabled else ui_theme.MUTED)
+        pip = self.pip_canvas
+        for key, item in self._pip_buttons.items():
+            colour = idle if enabled else ui_theme.MUTED
+            if key == "like" and self._like:
+                colour = ui_theme.SIGNAL
+            elif key == "shuffle" and self._shuffle:
+                colour = ui_theme.ACCENT
+            elif key == "volume":
+                # El volumen siempre se puede tocar: su icono no se apaga.
+                colour = self._pip_icon_colour()
+            pip.itemconfigure(item, fill=colour)
 
     def _paint_bar(self, fraction):
-        width = max(1, self.bar.winfo_width())
-        height = max(1, self.bar.winfo_height())
-        middle = height / 2
+        canvas = self.pip_canvas
+        left, top, right, bottom = self._pip_bar_rect
+        middle = (top + bottom) / 2
         radius = max(3, self.px(3))
+        width = self.px(3)
         track, progress = self._bar_colours()
-        self.bar.delete("all")
-        self.bar.create_line(0, middle, width, middle, fill=track,
-                             width=self.px(3), capstyle="round")
         # El tirador se dibuja siempre: antes desaparecía cuando la posición era 0.
-        point = min(max(width * fraction, radius), max(radius, width - radius))
-        if fraction > 0:
-            self.bar.create_line(0, middle, point, middle, fill=progress,
-                                 width=self.px(3), capstyle="round")
-        self.bar.create_oval(
-            point - radius, middle - radius, point + radius, middle + radius,
-            fill=progress if fraction > 0 else ui_theme.MUTED, outline="",
-        )
+        point = min(max(left + (right - left) * fraction, left + radius), right - radius)
+        items = self._pip_bar_items
+        try:
+            if items is None or not all(canvas.type(item) for item in items):
+                items = (
+                    canvas.create_line(left, middle, right, middle, fill=track,
+                                       width=width, capstyle="round", tags=("pip-track",)),
+                    canvas.create_line(left, middle, left, middle, fill=progress,
+                                       width=width, capstyle="round", tags=("pip-progress",)),
+                    canvas.create_oval(point - radius, middle - radius,
+                                       point + radius, middle + radius,
+                                       fill=progress, outline="", tags=("pip-thumb",)),
+                )
+                self._pip_bar_items = items
+            track_item, progress_item, thumb_item = items
+            canvas.coords(track_item, left, middle, right, middle)
+            canvas.itemconfigure(track_item, fill=track, width=width)
+            canvas.coords(progress_item, left, middle, point, middle)
+            canvas.itemconfigure(progress_item, fill=progress, width=width,
+                                 state="normal" if fraction > 0 else "hidden")
+            canvas.coords(thumb_item, point - radius, middle - radius,
+                          point + radius, middle + radius)
+            canvas.itemconfigure(thumb_item,
+                                 fill=progress if fraction > 0 else ui_theme.MUTED)
+        except tk.TclError:
+            self._pip_bar_items = None
 
     def _bar_colours(self):
         """Carril y avance con los colores del álbum."""
         track, progress = album_backdrop.palette_colors(self._palette)
-        return "#%02x%02x%02x" % track, "#%02x%02x%02x" % progress
+        # El acento de la portada está garantizado con cuerpo: con carátulas
+        # casi negras el avance se perdía sobre el fondo y la barra parecía
+        # vacía. El carril sigue siendo discreto.
+        accent = accent_from_palette(self._palette)
+        return ("#%02x%02x%02x" % track,
+                accent or "#%02x%02x%02x" % progress)
+
+    def _strip_bar_span(self):
+        """Tramo de la línea de progreso, dentro de la curva si hay esquinas."""
+        inset = self._strip_radius() if self._rounded else 0
+        return inset, max(inset + 1, self._strip_width - inset)
 
     def _paint_strip_bar(self, fraction):
         s = self.s
         canvas = self.strip_canvas
         track, progress = self._bar_colours()
-        canvas.coords(self.strip_bar_track, 0, s(46), self._strip_width, s(46))
+        left, right = self._strip_bar_span()
+        y = s(46)
+        canvas.coords(self.strip_bar_track, left, y, right, y)
         canvas.itemconfigure(self.strip_bar_track, fill=track, width=max(1, s(2)))
-        width = max(1, self._strip_width * fraction)
-        canvas.coords(self.strip_bar, 0, s(46), width, s(46))
+        end = left + (right - left) * max(0.0, min(1.0, fraction))
+        canvas.coords(self.strip_bar, left, y, end, y)
         # Sin avance no se dibuja el punto de la esquina: el carril ya se ve.
         canvas.itemconfigure(self.strip_bar, state="normal" if fraction > 0 else "hidden",
                              fill=progress, width=max(1, s(2)))
 
     def _bar_fraction(self, event):
-        width = max(1, self.bar.winfo_width())
-        return max(0.0, min(1.0, event.x / width))
+        left, _top, right, _bottom = self._pip_bar_rect
+        return max(0.0, min(1.0, (event.x - left) / max(1, right - left)))
 
     def _bar_press(self, event):
         self._seeking = self._bar_fraction(event)
@@ -1843,18 +2917,25 @@ class MiniPlayer:
             return
         self._seeking = self._bar_fraction(event)
         self._paint_bar(self._seeking)
-        self.elapsed.configure(text=clock(seek_seconds(self._seeking, self._state.get("duration"))))
+        self.pip_canvas.itemconfigure(
+            self.elapsed, text=clock(seek_seconds(self._seeking, self._state.get("duration"))))
 
     def _bar_release(self, event):
         if self._seeking is None:
             return
         fraction = self._bar_fraction(event)
         self._seeking = None
+        self._seek_grace_until = time.monotonic() + 3.0
         self._send("seek", seek_seconds(fraction, self._state.get("duration") or 0))
 
     def _status_message(self, message, *, reset=True):
         self._status = message
-        self.artist.configure(text=message)
+        try:
+            self.pip_canvas.itemconfigure(
+                self.artist, text=self._fit_text(message, self._pip_artist_font,
+                                                self._pip_text_width))
+        except tk.TclError:
+            pass
         self._set_line("artist", message, self._artist_font, self.strip_artist,
                        self.strip_artist_next, self._artist_y, ui_theme.MUTED)
         if self._status_job is not None:
@@ -1873,138 +2954,327 @@ class MiniPlayer:
     def _paint_static_backdrop(self):
         colors = [(32, 62, 66), (17, 24, 24)]
         frame = album_backdrop.frame_image(
-            colors, (self._strip_width, self._bar_height), 0.0, "fijo", self._edge)
-        self._paint_backdrop(frame)
-        self._edge_frames = [self._edge_image(frame)]
-        self._index = 0
-        self._paint_feathers(0)
+            colors, (self._strip_width, self._bar_height), 0.0, "fijo", self._edge, 0.0)
+        self._paint_strip_background(frame)
+        self._build_strip_scene(colors, "fijo")
+        self._paint_feathers()
+        self._build_pip_scene(colors, "fijo")
+        self._paint_pip_frame(0.0)
 
-    def _paint_backdrop(self, image):
-        self._static_photo = ImageTk.PhotoImage(image, master=self.strip)
-        self.strip_canvas.itemconfigure(self._bg_item, image=self._static_photo)
-        self.strip_canvas.tag_lower(self._bg_item)
+    def _build_pip_scene(self, colors, pattern):
+        """Prepara el fondo de la tarjeta para dibujarlo al vuelo."""
+        previous = (self._pip_scene, list(self._pip_colors), self._pip_pattern,
+                    self._pip_dims)
+        self._pip_colors = list(colors)
+        self._pip_pattern = pattern
+        self._pip_dims = self._pip_size()
+        self._pip_mask = None
+        self._pip_card = None
+        self._pip_photo = None
+        try:
+            self._pip_scene = album_backdrop.scene(colors, self._pip_dims, pattern,
+                                                   0.0, not self._rounded)
+        except Exception:
+            self._pip_scene = None
+        scene, old_colors, old_pattern, old_dims = previous
+        # Primera vez o cambio de tamaño: los fondos no se pueden fundir.
+        if old_dims is None or old_dims != self._pip_dims:
+            self._pip_old = None
+            self._pip_old_frame = None
+            return
+        if (old_colors, old_pattern) == (self._pip_colors, pattern):
+            return
+        # El fondo de la canción anterior se funde con el nuevo.
+        self._pip_old = (scene, old_colors, old_pattern)
+        self._pip_old_frame = None
+        self._pip_fade_at = time.monotonic()
+        self._start_fade()
+
+    def _apply_rounded(self, rounded):
+        """Esquinas redondeadas de la barra: se recortan con el color clave."""
+        rounded = bool(rounded)
+        if rounded == self._rounded and self._rounded_ready:
+            return
+        self._rounded = rounded
+        self._rounded_ready = True
+        self._strip_mask = None
+        self._strip_card = None
+        try:
+            # Con el ajuste apagado no se toca la clave: ningún color del álbum
+            # puede volverse transparente por accidente.
+            self.strip.attributes("-transparentcolor", STRIP_KEY if rounded else "")
+        except tk.TclError:
+            pass
+        self._layout_strip()
+        self._paint_strip_bar(self._bar_value())
+        self._place_wings()
+        self._repaint_strip()
+
+    def _strip_radius(self):
+        """Radio de las esquinas: media altura, para un extremo semicircular."""
+        return max(2, self._bar_height // 2)
+
+    def _round_strip_frame(self, frame):
+        """Recorta las esquinas con el color clave: la barra acaba en curva."""
+        width, height = frame.size
+        radius = self._strip_radius()
+        if (self._strip_mask is None or self._strip_card is None
+                or self._strip_card.size != (width, height)
+                or self._strip_radius_used != radius):
+            self._strip_mask = rounded_mask((width, height), radius)
+            self._strip_radius_used = radius
+            self._strip_card = Image.new("RGB", (width, height), STRIP_KEY_RGB)
+        card = self._strip_card
+        # Sin canto: la curva es la propia forma de la barra, no un marco.
+        card.paste(frame.convert("RGB"), (0, 0), self._strip_mask)
+        return card
+
+    def _paint_strip_background(self, image):
+        """Pinta el fondo de la franja sobre una sola imagen que se reescribe.
+
+        Una sola PhotoImage (en vez de una por fotograma) permite fundir dos
+        fotogramas con `mix_image` y ahorra memoria con los bucles largos.
+        """
+        if image is None:
+            return
+        if self._rounded:
+            image = self._round_strip_frame(image)
+        try:
+            if (self._bg_photo is None
+                    or (self._bg_photo.width(), self._bg_photo.height()) != image.size):
+                self._bg_photo = ImageTk.PhotoImage(image, master=self.strip)
+                self.strip_canvas.itemconfigure(self._bg_item, image=self._bg_photo)
+                self.strip_canvas.tag_lower(self._bg_item)
+            else:
+                self._bg_photo.paste(image)
+        except tk.TclError:
+            self._bg_photo = None
+
+    def _repaint_strip(self):
+        """Vuelve a pintar el fondo y los degradados en la fase actual."""
+        if not self._strip_shown:
+            return
+        frame = self._strip_frame(self._phase)
+        if frame is None:
+            return
+        self._paint_strip_background(frame)
+        self._edge_key = None
+        self._paint_strip_edge(frame)
 
     def _set_cover(self, small, large, url, source=None):
         if url != self._cover_url or not self.alive:
             return
+        previous = (self._cover_small, self._cover_large)
         self._cover_image = source
+        self._cover_small, self._cover_large = small, large
         try:
             self._photo = ImageTk.PhotoImage(small, master=self.strip)
             self._photo_pip = ImageTk.PhotoImage(large, master=self.pip)
             self.strip_canvas.itemconfigure(self.strip_cover, image=self._photo)
-            self.cover.configure(image=self._photo_pip)
+            self.pip_canvas.itemconfigure(self.pip_cover, image=self._photo_pip)
+            self.pip_canvas.itemconfigure(self._pip_cover_card, state="hidden")
+            self.pip_canvas.itemconfigure(self._pip_cover_note, state="hidden")
         except tk.TclError:
             self._photo = self._photo_pip = None
+        if None not in previous and self._photo is not None:
+            # La portada nueva entra fundida desde la de la canción anterior.
+            self._cover_old = previous
+            self._cover_at = time.monotonic()
+            self._start_fade()
         self._rebuild_backdrop()
 
-    def _frame_count(self):
-        """Fotogramas del bucle: a poca velocidad hacen falta más para no dar tirones."""
+    def _paint_cover_fade(self):
+        if self._cover_old is None:
+            return
+        progress = self._progress(self._cover_at)
+        if progress >= 1.0 or self._photo is None or self._photo_pip is None:
+            self._cover_old = None
+            return
+        small, large = self._cover_old
         try:
-            speed = max(0.2, float(self._speed))
-        except (TypeError, ValueError):
-            speed = 1.0
-        return max(24, min(FRAME_CAP, round(max(24, self._fps) / speed)))
+            self._photo.paste(mix_image(small, self._cover_small, progress))
+            self._photo_pip.paste(mix_image(large, self._cover_large, progress))
+        except tk.TclError:
+            self._cover_old = None
 
     def _advance_speed(self):
-        """Vueltas por segundo que avanza el bucle, ya con la reacción al sonido."""
-        speed = float(self._speed)
-        if self._reactive:
-            # En silencio nunca baja de 0,8×: si frenase más habría que estirar
-            # tanto el turno que la animación se vería a tirones.
-            speed *= 0.8 + 1.0 * min(1.0, self._level.value * 2.0 * self._gain)
-        return max(0.02, speed)
+        """Vueltas por segundo, con la reacción al sonido acotada a la base."""
+        return animation_speed(
+            self._speed,
+            playing=not self._idle(),
+            reactive=self._reactive,
+            level=self._level.value,
+            gain=self._gain,
+        )
 
     def _frame_interval(self, advance=None):
-        """Milisegundos por turno: lo justo para avanzar un fotograma, no más.
-
-        Si se avanza menos de un fotograma por turno, se repiten fotogramas y el
-        movimiento se ve a tirones (justo lo que pasaba a velocidad baja).
-        """
-        count = max(1, len(self._frames) or self._frame_count())
-        advance = self._advance_speed() if advance is None else advance
-        ideal = 1000.0 / (count * max(0.02, advance))
-        ceiling = 1000.0 / max(24, self._fps)
-        return int(round(min(200.0, max(ceiling, ideal))))
+        """Milisegundos entre turnos: uno por refresco del monitor."""
+        return max(1, int(round(1000.0 / max(24, self._fps))))
 
     def _rebuild_backdrop(self):
         """Prepara el fondo animado sin reiniciar el bucle si nada cambió."""
         image = self._cover_image
         colors = (album_backdrop.dominant_colors(image) if image is not None
                   else [(32, 62, 66), (17, 24, 24)])
-        count = 1 if self._pattern == "fijo" else self._frame_count()
         fingerprint = (tuple(colors), self._pattern, self._fps, self._strip_width,
-                       self._edge, count)
-        if fingerprint == self._fingerprint and self._frames:
+                       self._bar_height, self._rounded, self._edge)
+        if fingerprint == self._fingerprint:
             return
         self._fingerprint = fingerprint
         self._palette = list(colors)
+        # Los iconos toman el acento de la portada; sin carátula, el del juego.
+        accent = accent_from_palette(colors) if image is not None else self._icon_colour
+        if accent and accent != self._icon_accent:
+            self._icon_accent = accent
+            self._set_enabled(self._enabled)
         self._paint_pip_colours()
         self._paint_bar(self._seeking if self._seeking is not None else self._bar_value())
         self._paint_strip_bar(self._bar_value())
-        stamp = self._fingerprint
-        size = (self._strip_width, self._bar_height)
-        pattern, edge = self._pattern, self._edge
-
-        def work():
-            try:
-                frames = album_backdrop.frames(colors, size, pattern, count=count, edge=edge)
-            except Exception:
-                # Nunca dejar la tarjeta congelada: si un patrón falla, degradado fijo.
-                frames = album_backdrop.frames(colors, size, "fijo", count=1, edge=edge)
-            self._inbox.put(("frames", (stamp, frames)))
-
-        threading.Thread(target=work, daemon=True, name="zero-mini-backdrop").start()
-
-    def _set_frames(self, stamp, frames):
-        if stamp != self._fingerprint or not self.alive:
-            return
-        try:
-            self._frames = [ImageTk.PhotoImage(frame, master=self.strip) for frame in frames]
-        except tk.TclError:
-            self._frames = []
-            return
-        # De los fotogramas solo se guardan las dos columnas de los extremos: es
-        # lo único que necesitan los fundidos, y así no se duplica la memoria.
-        self._edge_frames = [self._edge_image(frame) for frame in frames]
-        # Los fundidos siguen al fotograma que toca: si no, saltan al primero.
-        self._index = (int(self._phase * len(self._edge_frames)) % len(self._edge_frames)
-                       if self._edge_frames else 0)
-        self._static_edges = self._edges_are_static(self._edge_frames)
-        self._paint_feathers(self._index)
-        if self._pattern == "fijo":
-            # Sin movimiento no hace falta temporizador: cero CPU de animación.
-            try:
-                self.strip_canvas.itemconfigure(self._bg_item, image=self._frames[0])
-            except tk.TclError:
-                pass
-            return
-        # El bucle continúa donde iba: sin saltos al cambiar de canción o de ajustes.
+        # Los dos fondos se dibujan al vuelo: solo hace falta la escena del patrón.
+        self._build_strip_scene(colors, self._pattern)
+        self._build_pip_scene(colors, self._pattern)
+        self._paint_strip_background(self._strip_frame(self._phase))
+        self._paint_pip_frame(self._phase)
         self._start_frames()
+        self._start_fade()
+
+    def _build_strip_scene(self, colors, pattern):
+        """Escena del fondo de la franja (o None si el patrón es un degradado)."""
+        previous = (self._strip_scene, list(self._strip_colors), self._strip_pattern,
+                    self._strip_dims)
+        self._strip_colors = list(colors)
+        self._strip_pattern = pattern
+        self._strip_dims = (self._strip_width, self._bar_height)
+        try:
+            self._strip_scene = album_backdrop.scene(colors, self._strip_dims, pattern,
+                                                     0.0, not self._rounded)
+        except Exception:
+            self._strip_scene = None
+        scene, old_colors, old_pattern, old_dims = previous
+        if old_dims is None or old_dims != self._strip_dims:
+            self._strip_old = None
+            return
+        if (old_colors, old_pattern) == (self._strip_colors, pattern):
+            return
+        # El fondo de la canción anterior se funde con el nuevo.
+        self._strip_old = (scene, old_colors, old_pattern)
+        self._strip_old_frame = None
+        self._fade_at = time.monotonic()
+
+    def _render_strip_background(self, scene, colors, pattern, phase):
+        try:
+            if scene is not None:
+                return scene.frame(phase)
+            return album_backdrop.frame_image(
+                colors, self._strip_dims, phase, pattern, self._edge, 0.0)
+        except Exception:
+            return None
+
+    def _glow(self, image):
+        """Brillo del fondo según el volumen: la barra se ve latir con la música."""
+        if not self._reactive or image is None:
+            return image
+        level = min(1.0, self._level.value * 2.0 * self._gain)
+        if level < 0.04:
+            return image
+        try:
+            return ImageEnhance.Brightness(image).enhance(1.0 + 0.30 * level)
+        except Exception:
+            return image
+
+    def _strip_frame(self, phase):
+        """Fotograma del fondo de la franja en esa fase, fundido si toca."""
+        if self._strip_dims is None:
+            return None
+        image = self._render_strip_background(self._strip_scene, self._strip_colors,
+                                              self._strip_pattern, phase)
+        if image is None:
+            return None
+        previous = self._strip_old
+        if previous is not None:
+            progress = self._progress(self._fade_at)
+            if progress >= 1.0:
+                self._strip_old = None
+                self._strip_old_frame = None
+            else:
+                scene, colors, pattern = previous
+                if self._strip_old_frame is None:
+                    self._strip_old_frame = self._render_strip_background(
+                        scene, colors, pattern, phase)
+                old = self._strip_old_frame
+                if old is not None:
+                    image = mix_image(old, image, progress)
+        # Se guarda el último: reafirmar la ventana no obliga a dibujarlo otra vez.
+        self._last_frame = image
+        return image
+
+    def _paint_strip_edge(self, frame):
+        """Degradados laterales: solo se repintan cuando cambia el borde."""
+        if self._rounded or frame is None or not self._edge_frames_ready():
+            return
+        edge = self._edge_image(frame)
+        key = edge.tobytes()
+        if key == self._edge_key:
+            return
+        self._edge_key = key
+        self._paint_frame(edge)
+
+    def _edge_frames_ready(self):
+        """Hay franja de degradados que pintar."""
+        return self._wings is not None and self._wings_shown
+
+    def _progress(self, started):
+        """Cuánto lleva el fundido que arrancó en ese instante, de 0 a 1."""
+        return max(0.0, min(1.0, (time.monotonic() - started) / TRANSITION_S))
+
+    def _fading(self):
+        return (self._strip_old is not None or self._pip_old is not None
+                or self._cover_old is not None)
+
+    def _start_fade(self):
+        """Un solo temporizador para todos los fundidos del cambio de canción."""
+        if self._fade_job is None and self.alive:
+            self._fade_job = self.strip.after(FADE_MS, self._fade_step)
+
+    def _fade_step(self):
+        """Repinta los fundidos que no van con el bucle (parado, fijo o portada)."""
+        self._fade_job = None
+        if not self.alive:
+            return
+        self._paint_cover_fade()
+        self._repaint_strip()
+        if self.pip_visible:
+            self._paint_pip_frame()
+        if self._strip_old is not None and self._progress(self._fade_at) >= 1.0:
+            self._strip_old = None
+            self._strip_old_frame = None
+        if self._pip_old is not None and self._progress(self._pip_fade_at) >= 1.0:
+            self._pip_old = None
+            self._pip_old_frame = None
+        if self._fading():
+            self._start_fade()
+
+    def _needs_frames(self):
+        """La franja o la tarjeta: mientras alguna se vea, el bucle debe correr."""
+        return bool(self._strip_shown) or self.pip_visible
 
     def _start_frames(self):
         self._stop_frames()
-        if not self._frames or self._pattern == "fijo" or not self._strip_shown:
+        if self._pattern == "fijo" or not self._needs_frames():
             return
+        self._last_anim_at = time.perf_counter()
         interval, advance = self._next_step()
-        self._frame_job = self.strip.after(interval, lambda: self._animate(interval, advance))
+        self._frame_job = self.strip.after(
+            interval, lambda: self._animate(interval, advance, scheduled=True))
 
     def _idle(self):
-        """Sin canción el fondo solo decora: se anima despacio y no gasta CPU."""
-        return not str(self._state.get("title") or "").strip()
+        """Sin reproducción el fondo solo decora: va despacio y no gasta CPU."""
+        return not bool((self._state or {}).get("playing"))
 
     def _next_step(self, advance=None):
-        """Intervalo y avance del próximo turno: siempre un fotograma por turno.
-
-        Sin canción el bucle va más despacio (menos CPU) repartiendo ese tiempo
-        en el avance, así que sigue avanzando un fotograma por turno y no se ve
-        a saltos.
-        """
+        """Intervalo y avance del próximo turno."""
         advance = self._advance_speed() if advance is None else advance
-        interval = self._frame_interval(advance)
-        if not self._idle():
-            return interval, advance
-        factor = max(1.0, IDLE_MS / max(1.0, float(interval)))
-        return int(round(interval * factor)), advance / factor
+        return self._frame_interval(advance), advance
 
     def _stop_frames(self):
         job, self._frame_job = self._frame_job, None
@@ -2014,42 +3284,77 @@ class MiniPlayer:
             except tk.TclError:
                 pass
 
-    def _animate(self, interval, advance=None):
+    def _animate(self, interval, advance=None, *, scheduled=False):
         self._stop_frames()
-        if not self.alive or not self._frames:
+        if not self.alive or not self._needs_frames():
             return
         if advance is None:
             advance = self._advance_speed()
-        if self._strip_shown:
-            self._phase = (self._phase + advance * interval / 1000.0) % 1.0
-            index = int(self._phase * len(self._frames)) % len(self._frames)
-            self._index = index
-            try:
-                self.strip_canvas.itemconfigure(self._bg_item, image=self._frames[index])
-            except tk.TclError:
-                return
-            self._pulse_alpha()
-            # Con los bordes limpios los fundidos son idénticos en todo el bucle:
-            # repintarlos en cada fotograma era la mitad del trabajo por nada.
-            if not self._static_edges:
-                self._paint_feathers(index)
-        # El turno se recalcula con el sonido de ahora: siempre un fotograma por
-        # turno, así el movimiento nunca se ve a tirones por repetir fotogramas.
+        # La fase avanza con el tiempo real entre turnos, no con el intervalo
+        # nominal: si Tk llega tarde, el fondo mantiene su velocidad en vez de
+        # frenarse y dar un tirón. Las llamadas manuales siguen usando el
+        # intervalo para que las pruebas sean deterministas.
+        now = time.perf_counter()
+        measured = now - self._last_anim_at if self._last_anim_at else 0.0
+        self._last_anim_at = now
+        step = max(interval / 1000.0, min(0.1, measured)) if scheduled else interval / 1000.0
+        self._phase = (self._phase + advance * step) % 1.0
+        self._pulse_alpha()
+        if self._strip_shown and self._pattern != "fijo":
+            frame = self._strip_frame(self._phase)
+            if frame is not None:
+                frame = self._glow(frame)
+                self._last_frame = frame
+                self._paint_strip_background(frame)
+                self._paint_strip_edge(frame)
+        # La tarjeta dibuja su propio fondo al vuelo: a los fps del monitor.
+        if self.pip_visible and self._pattern != "fijo":
+            self._paint_pip_frame()
+        # El siguiente turno va a una hora fija (no «intervalo después de
+        # terminar»), así el trabajo de cada turno no se suma al periodo.
         interval, advance = self._next_step(advance)
-        self._frame_job = self.strip.after(interval, lambda: self._animate(interval, advance))
+        now = time.perf_counter()
+        deadline = self._tick_deadline
+        if deadline is None or deadline < now:
+            deadline = now + interval / 1000.0
+        delay = max(1, int(round((deadline - now) * 1000)))
+        self._tick_deadline = deadline + interval / 1000.0
+        self._frame_job = self.strip.after(
+            delay, lambda: self._animate(interval, advance, scheduled=True))
 
     # --------------------------------------------------------------- covers ---
+    def _clear_cover(self):
+        """Sin canción no se queda la carátula anterior pegada."""
+        if not self._cover_url and self._cover_image is None:
+            return
+        self._cover_url = ""
+        self._cover_image = None
+        self._cover_small = self._cover_large = None
+        self._cover_old = None
+        self._photo = self._photo_pip = None
+        self.strip_canvas.itemconfigure(self.strip_cover, image="")
+        self.pip_canvas.itemconfigure(self.pip_cover, image="")
+        self.pip_canvas.itemconfigure(self._pip_cover_card, state="normal")
+        self.pip_canvas.itemconfigure(self._pip_cover_note, state="normal")
+        self._rebuild_backdrop()
+
+    @staticmethod
+    def _rounded_cover(image, side):
+        """Portada cuadrada con las esquinas redondeadas (alfa, no color clave)."""
+        picture = image.resize((side, side), Image.Resampling.LANCZOS).convert("RGBA")
+        radius = max(2, round(side * 0.16))
+        picture.putalpha(rounded_mask((side, side), radius, smooth=True))
+        return picture
+
     def _load_cover(self, url):
         if not url or url == self._cover_url:
             return
         self._cover_url = url
-        self._photo = None
-        self._photo_pip = None
-        self._cover_image = None
-        self.strip_canvas.itemconfigure(self.strip_cover, image="")
-        self.cover.configure(image="")
+        # No se borra la portada anterior: si la nueva tarda en bajar, la tarjeta
+        # se quedaría con el «sin carátula» y luego daría un salto. Se queda la
+        # vieja hasta que llegue la nueva, y entonces se funde.
         strip_side = self.s(36)
-        pip_side = self.px(58)
+        pip_side = self._pip_cover_side
 
         def work():
             try:
@@ -2063,11 +3368,13 @@ class MiniPlayer:
                     left = (image.width - side) // 2
                     top = (image.height - side) // 2
                     square = image.crop((left, top, left + side, top + side))
-                    small = square.resize((strip_side, strip_side), Image.Resampling.LANCZOS)
-                    large = square.resize((pip_side, pip_side), Image.Resampling.LANCZOS)
+                    small = self._rounded_cover(square, strip_side)
+                    large = self._rounded_cover(square, pip_side)
                     source = square.copy()
             except Exception:
                 return
             self._inbox.put(("cover", (small, large, url, source)))
 
         threading.Thread(target=work, daemon=True, name="zero-mini-cover").start()
+
+

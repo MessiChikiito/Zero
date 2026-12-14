@@ -17,25 +17,28 @@ PATTERNS = (
     "aurora", "onda", "barrido", "pulso", "diagonal", "latido", "marea", "cometa",
     "destello", "espiral", "rebote", "olas", "chispas", "neon", "cortina", "tunel",
     "vapor", "pendulo", "cascada", "giro", "eco", "velo", "parpadeo", "serpiente",
-    "orbita", "fijo",
+    "orbita", "triangulos", "rombos", "hexagonos_huecos", "estrellas_forma", "cruces",
+    "engranajes", "arcos", "espirales", "cuadrados_huecos", "pentagonos", "octogonos",
+    "flechas", "zigzag", "corazones", "hojas", "ondas_cuadradas", "ladrillos",
+    "mosaico", "piramides", "orbes", "fijo",
 )
 DEFAULT_PATTERN = "aurora"
 _VREFRESH = 116
 EDGE_MIX = 0.2
 
 
-def refresh_rate():
-    """Frecuencia real del monitor, en Hz (60 si Windows no la informa)."""
+def refresh_rate(handle=0):
+    """Frecuencia real del monitor de esa ventana, en Hz (60 si no la informa)."""
     try:
         user32 = ctypes.windll.user32
         gdi32 = ctypes.windll.gdi32
-        screen = user32.GetDC(0)
+        screen = user32.GetDC(handle or 0)
         if not screen:
             return 60
         try:
             value = gdi32.GetDeviceCaps(screen, _VREFRESH)
         finally:
-            user32.ReleaseDC(0, screen)
+            user32.ReleaseDC(handle or 0, screen)
         return value if 24 <= value <= 360 else 60
     except (AttributeError, OSError):
         return 60
@@ -109,9 +112,12 @@ def dominant_colors(image, count=3):
 def _mix3(colors, t):
     """Recorre los colores del álbum con un valor entre 0 y 1."""
     t = 0.0 if t < 0 else 1.0 if t > 1 else t
+    first = colors[0] if colors else (32, 62, 66)
+    second = colors[1] if len(colors) > 1 else first
+    third = colors[2] if len(colors) > 2 else second
     if t <= 0.5:
-        return _mix(colors[0], colors[1], t * 2)
-    return _mix(colors[1], colors[2], (t - 0.5) * 2)
+        return _mix(first, second, t * 2)
+    return _mix(second, third, (t - 0.5) * 2)
 
 
 def _palette(colors):
@@ -229,51 +235,64 @@ def palette_colors(colors):
     return track, progress
 
 
-def _wing_ends(frame, feather, strength):
+def _wing_ends(frame, left, right, strength):
+    """Columnas de los extremos estiradas y con el alfa cayendo hacia fuera."""
     rgb = frame.convert("RGB")
     width, height = rgb.size
-    left = rgb.crop((0, 0, 1, height)).resize((feather, height), Image.Resampling.NEAREST)
-    right = rgb.crop((width - 1, 0, width, height)).resize((feather, height), Image.Resampling.NEAREST)
-    left.putalpha(feather_alpha(feather, height, strength, "left", ramp="smooth"))
-    right.putalpha(feather_alpha(feather, height, strength, "right", ramp="smooth"))
-    return left, right
+    ends = []
+    for amount, box, side in ((left, (0, 0, 1, height), "left"),
+                              (right, (width - 1, 0, width, height), "right")):
+        if amount < 2:
+            ends.append(None)
+            continue
+        wing = rgb.crop(box).resize((amount, height), Image.Resampling.NEAREST)
+        wing.putalpha(feather_alpha(amount, height, strength, side, ramp="smooth"))
+        ends.append(wing)
+    return ends
 
 
-def wings(frame, feather, strength=1.0, strip_width=None):
+def wings(frame, feather, strength=1.0, strip_width=None, *, feather_right=None):
     """Franja única: degradado izquierdo + hueco transparente + degradado derecho.
 
     El hueco queda con alfa 0, así que la tarjeta se ve a través y los clics
-    también pasan: solo se pinta el fundido de los extremos.
+    también pasan: solo se pinta el fundido de los extremos. Los dos lados se
+    pueden medir por separado para no salirse del monitor.
     """
-    feather = max(2, int(feather))
+    left = max(0, int(feather))
+    right = left if feather_right is None else max(0, int(feather_right))
     width, height = frame.size
     strip_width = width if strip_width is None else int(strip_width)
-    left, right = _wing_ends(frame, feather, strength)
-    image = Image.new("RGBA", (feather * 2 + strip_width, height), (0, 0, 0, 0))
-    image.paste(left, (0, 0))
-    image.paste(right, (feather + strip_width, 0))
+    image = Image.new("RGBA", (left + strip_width + right, height), (0, 0, 0, 0))
+    for wing, offset in zip(_wing_ends(frame, left, right, strength),
+                            (0, left + strip_width)):
+        if wing is not None:
+            image.paste(wing, (offset, 0))
     return image
 
 
-def wings_bytes(frame, feather, strength=1.0, strip_width=None):
+def wings_bytes(frame, feather, strength=1.0, strip_width=None, *, feather_right=None):
     """Como wings() pero ya en BGRA premultiplicado: no hay que procesar el hueco.
 
     Ahorra el 80 % del trabajo por fotograma, que es lo que se nota a 100 Hz.
     """
     from core.layered_window import premultiplied
 
-    feather = max(2, int(feather))
+    left = max(0, int(feather))
+    right = left if feather_right is None else max(0, int(feather_right))
     width, height = frame.size
     strip_width = width if strip_width is None else int(strip_width)
-    total = feather * 2 + strip_width
+    total = left + strip_width + right
     stride = total * 4
     buffer = bytearray(total * height * 4)
-    left, right = _wing_ends(frame, feather, strength)
-    for image, offset in ((left, 0), (right, feather + strip_width)):
-        raw = premultiplied(image)
+    for wing, offset in zip(_wing_ends(frame, left, right, strength),
+                            (0, left + strip_width)):
+        if wing is None:
+            continue
+        raw = premultiplied(wing)
+        width = wing.width * 4
         for row in range(height):
             start = row * stride + offset * 4
-            buffer[start:start + feather * 4] = raw[row * feather * 4:(row + 1) * feather * 4]
+            buffer[start:start + width] = raw[row * width:(row + 1) * width]
     return bytes(buffer)
 
 
@@ -316,9 +335,14 @@ def _scrim(u):
 
 
 def frame_image(colors, size, phase, pattern, edge=(32, 32, 32), mix=None):
+    """Degradado del fondo para esa fase.
+
+    `mix` es cuánto se funde el borde con el color de la barra de tareas; 0 deja
+    el cuadro de un solo tono de lado a lado (sin la banda de los extremos).
+    """
     width, height = size
     colors = _palette(colors)
-    mix = EDGE_MIX if mix is None else max(0.0, min(1.0, float(mix)))
+    mix = 0.0 if mix is None else max(0.0, min(1.0, float(mix)))
     columns = max(32, width // 4)
     strip = Image.new("RGB", (columns, 3))
     pixels = strip.load()
@@ -338,13 +362,22 @@ def frame_image(colors, size, phase, pattern, edge=(32, 32, 32), mix=None):
     return strip.resize((width, height), Image.Resampling.BILINEAR)
 
 
-def frames(colors, size, pattern=DEFAULT_PATTERN, count=60, edge=(32, 32, 32)):
+def scene(colors, size, pattern, mix=0.0, feather=False):
+    """Escena 2D del patrón para dibujar fotogramas al vuelo, o None."""
+    from core import effects
+
+    return effects.scene(colors, size, pattern, mix, feather)
+
+
+def frames(colors, size, pattern=DEFAULT_PATTERN, count=60, edge=(32, 32, 32), mix=None,
+           feather=True):
     """Fotogramas de un bucle perfecto; se reproducen a los fps del monitor."""
     pattern = pattern if pattern in PATTERNS else DEFAULT_PATTERN
     colors = _palette(colors)
     from core import effects
 
-    scene = effects.frames(colors, size, pattern, count)
+    scene = effects.frames(colors, size, pattern, count, mix, feather)
     if scene is not None:
         return scene
-    return [frame_image(colors, size, index / count, pattern, edge) for index in range(count)]
+    return [frame_image(colors, size, index / count, pattern, edge, mix)
+            for index in range(count)]

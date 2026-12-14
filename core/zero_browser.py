@@ -54,6 +54,37 @@ _RESUME_LOADED = """(() => {
 _NOW_PLAYING = """(() => {
     const bar = document.querySelector('ytmusic-player-bar');
     const video = document.querySelector('video.html5-main-video, video');
+    const videoId = new URL(location.href).searchParams.get('v') || '';
+    // Zero conserva el volumen entre pistas: YouTube lo reinicia al cargar
+    // cada vídeo, así que se reaplica el último nivel que el usuario eligió.
+    try {
+        const stored = localStorage.getItem('zero-volume');
+        const saved = stored === null ? NaN : Number(stored);
+        if (video && Number.isFinite(saved) && saved >= 0) {
+            const player = document.querySelector('#movie_player');
+            const current = player && typeof player.getVolume === 'function'
+                ? Math.round(player.getVolume()) : Math.round(video.volume * 100);
+            const sameTrack = video.dataset.zeroVolumeFor === videoId;
+            if (!sameTrack) {
+                if (Math.abs(current - saved) > 1) {
+                    if (player && typeof player.setVolume === 'function') player.setVolume(saved);
+                    video.muted = false;
+                    video.volume = Math.max(0, Math.min(1, saved / 100));
+                }
+                video.dataset.zeroVolumeFor = videoId;
+            } else if (Math.abs(current - saved) > 1) {
+                if (current <= 3 && saved > 3) {
+                    // Un reinicio interno de YouTube vuelve al 3 %: se restaura.
+                    if (player && typeof player.setVolume === 'function') player.setVolume(saved);
+                    video.muted = false;
+                    video.volume = Math.max(0, Math.min(1, saved / 100));
+                } else {
+                    // El usuario movió el volumen desde YouTube: se guarda.
+                    localStorage.setItem('zero-volume', String(current));
+                }
+            }
+        }
+    } catch (error) {}
     const artworks = navigator.mediaSession?.metadata?.artwork || [];
     const image = bar?.querySelector('#song-image img, .image img, img');
     const shape = document.querySelector(
@@ -61,7 +92,7 @@ _NOW_PLAYING = """(() => {
     const shuffle = bar && [...bar.querySelectorAll('button, tp-yt-paper-icon-button, yt-icon-button')]
         .find(el => /shuffle|aleat/i.test(`${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`));
     return {
-        id: new URL(location.href).searchParams.get('v') || '',
+        id: videoId,
         title: bar?.querySelector('.title')?.textContent.trim()
             || navigator.mediaSession?.metadata?.title || '',
         artist: bar?.querySelector('.byline')?.textContent.trim()
@@ -123,6 +154,10 @@ _VOLUME_CHANGE = """(() => {
     if (player && typeof player.setVolume === 'function') player.setVolume(level);
     video.muted = false;
     video.volume = level / 100;
+    try {
+        localStorage.setItem('zero-volume', String(level));
+        video.dataset.zeroVolumeFor = new URL(location.href).searchParams.get('v') || '';
+    } catch (error) {}
     return level;
 })()"""
 _VOLUME_STEP = 10
@@ -134,11 +169,15 @@ _VOLUME_SET = """(() => {
     if (player && typeof player.setVolume === 'function') player.setVolume(level);
     video.muted = false;
     video.volume = level / 100;
+    try {
+        localStorage.setItem('zero-volume', String(level));
+        video.dataset.zeroVolumeFor = new URL(location.href).searchParams.get('v') || '';
+    } catch (error) {}
     return level;
 })()"""
 
 
-def navigation_url(text):
+def navigation_url(text, *, music=False):
     text = text.strip()
     if not text or any(char in text for char in "\r\n\0"):
         raise ValueError("Escribe una dirección o una búsqueda.")
@@ -148,7 +187,9 @@ def navigation_url(text):
             raise ValueError("El navegador admite direcciones HTTP y HTTPS.")
         return text
     if not any(char.isspace() for char in text) and "." in text.partition("/")[0]:
-        return navigation_url("https://" + text)
+        return navigation_url("https://" + text, music=music)
+    if music:
+        return "https://music.youtube.com/search?q=" + quote_plus(text)
     return "https://www.google.com/search?q=" + quote_plus(text)
 
 

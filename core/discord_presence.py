@@ -368,7 +368,13 @@ class DiscordPresence:
         same = sent is not None and sent.key == key
         if same:
             elapsed = time.monotonic() - sent.tick if track.playing else 0.0
-            if abs(track.position - (sent.position + elapsed)) <= 4:
+            timestamps = sent.activity.get("timestamps") or {}
+            # Si la duración llegó después del primer envío, la actividad se
+            # quedó sin «end» y Discord no dibuja la barra. Hay que reenviarla
+            # con los timestamps completos aunque la pista sea la misma.
+            progress_changed = (track.playing
+                                and bool(track.duration) != ("end" in timestamps))
+            if not progress_changed and abs(track.position - (sent.position + elapsed)) <= 4:
                 return await self._refresh(rpc, sent)
             artwork = sent.artwork
         else:

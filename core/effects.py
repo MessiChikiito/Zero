@@ -32,12 +32,16 @@ class _Scene:
     seed = 0
     edge_fade = 12
 
-    def __init__(self, colors, size):
+    def __init__(self, colors, size, mix=0.0, feather=False):
         self.colors = list(colors)
         self.size = size
         self.width, self.height = size
         self.random = random.Random(self.seed)
-        self.background = album_backdrop.frame_image(colors, size, 0.0, "fijo", (26, 26, 26))
+        self.background = album_backdrop.frame_image(colors, size, 0.0, "fijo",
+                                                     (26, 26, 26), mix)
+        # Solo hace falta desvanecer las formas junto al borde si luego se
+        # estiran fuera de la barra; sin degradados laterales es trabajo perdido.
+        self.feather = bool(feather)
         self._mask = None
         self.setup()
 
@@ -59,6 +63,8 @@ class _Scene:
     def frame(self, phase):
         image = self.background.copy()
         self.draw(ImageDraw.Draw(image, "RGBA"), phase % 1.0)
+        if not self.feather:
+            return image
         if self._mask is None:
             self._mask = self.edge_mask()
         # Las columnas de los extremos se quedan limpias: el degradado lateral
@@ -70,24 +76,42 @@ class _Scene:
 
 
 class Particulas(_Scene):
-    """Motes de luz que flotan y parpadean."""
+    """Motes de luz que flotan en cualquier dirección y parpadean."""
 
     seed = 11
 
     def setup(self):
-        self.dots = [(self.random.random(), self.random.random(),
-                      self.random.uniform(1.0, 2.8), self.random.uniform(0.2, 0.9),
-                      self.random.random(), self.random.random()) for _ in range(30)]
+        # Cada mota lleva su propia deriva: frecuencias y sentidos distintos en
+        # horizontal y vertical, así no van todas al mismo compás.
+        self.dots = []
+        for _ in range(30):
+            self.dots.append({
+                "x": self.random.random(),
+                "y": self.random.random(),
+                "radius": self.random.uniform(1.0, 2.8),
+                "ax": self.random.uniform(0.015, 0.055),
+                "ay": self.random.uniform(0.10, 0.32),
+                "kx": self.random.choice((1, 2)) * self.random.choice((-1, 1)),
+                "ky": self.random.choice((1, 2, 3)) * self.random.choice((-1, 1)),
+                "px": self.random.random(),
+                "py": self.random.random(),
+                "tint": self.random.random(),
+                "beat": self.random.choice((1, 2, 3)),
+            })
 
     def draw(self, draw, phase):
         width, height = self.size
-        for x0, y0, radius, speed, offset, wobble in self.dots:
-            # Vaivén sinusoidal con la fase: el bucle cierra sin saltos.
-            x = (x0 + 0.06 * speed * math.sin(TAU * (phase + offset))) * width
-            y = (y0 + 0.05 * math.sin(TAU * (phase * 2 + wobble))) * height
-            pulse = 0.5 + 0.5 * math.sin(TAU * (phase * 3 + offset))
+        for dot in self.dots:
+            # Vaivén periódico con frecuencia entera: el bucle cierra sin saltos
+            # y cada mota traza su propia figura en dos ejes.
+            x = (dot["x"] + dot["ax"] * math.sin(
+                TAU * (dot["kx"] * phase + dot["px"]))) * width
+            y = (dot["y"] + dot["ay"] * math.sin(
+                TAU * (dot["ky"] * phase + dot["py"]))) * height
+            pulse = 0.5 + 0.5 * math.sin(TAU * (dot["beat"] * phase + dot["tint"]))
             alpha = int(70 + 150 * pulse)
-            colour = _pick(self.colors, int(offset * 3))
+            radius = dot["radius"]
+            colour = _pick(self.colors, int(dot["tint"] * 3))
             draw.ellipse([x - radius * 2.6, y - radius * 2.6, x + radius * 2.6, y + radius * 2.6],
                          fill=_light(colour, 0.85, alpha // 3))
             draw.ellipse([x - radius, y - radius, x + radius, y + radius],
@@ -737,6 +761,378 @@ class Nodos(_Scene):
                          fill=_light(colour, 2.0, 235))
 
 
+def _rotate(cx, cy, points, angle):
+    cos_a, sin_a = math.cos(angle), math.sin(angle)
+    return [(cx + x * cos_a - y * sin_a, cy + x * sin_a + y * cos_a)
+            for x, y in points]
+
+
+def _shape(cx, cy, radius, sides, angle=0.0, inner=1.0):
+    """Vértices de un polígono regular o de una estrella (inner < 1)."""
+    count = sides * 2 if inner < 1 else sides
+    points = []
+    for index in range(count):
+        reach = radius if inner >= 1 or index % 2 == 0 else radius * inner
+        theta = angle + TAU * index / count
+        points.append((cx + reach * math.cos(theta), cy + reach * math.sin(theta)))
+    return points
+
+
+def _drift(scene, item, phase, amount=0.05):
+    x = (item["x"] + amount * math.sin(TAU * (phase + item["offset"]))) * scene.width
+    y = (item["y"] + amount * math.cos(TAU * (phase * 2 + item["offset"]))) * scene.height
+    return x, y
+
+
+def _item_colour(scene, item, factor=1.6, alpha=215):
+    return _light(_pick(scene.colors, int(item["tint"] * 3)), factor, alpha)
+
+
+def _angle_for(item, phase, speed=1):
+    direction = 1 if item["spin"] >= 0 else -1
+    return TAU * (phase * speed * direction + item["offset"])
+
+
+def _mode_triangulos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        draw.polygon(_shape(x, y, item["size"] * 1.7, 3, _angle_for(item, phase)),
+                     fill=_item_colour(scene, item, 1.7, 220))
+
+
+def _mode_rombos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        draw.polygon(_shape(x, y, item["size"] * 1.6, 4, _angle_for(item, phase) + math.pi / 4),
+                     outline=_item_colour(scene, item, 1.9, 225), width=2)
+
+
+def _mode_hexagonos_huecos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        draw.polygon(_shape(x, y, item["size"] * 1.5, 6, _angle_for(item, phase)),
+                     outline=_item_colour(scene, item, 1.8, 230), width=2)
+        draw.polygon(_shape(x, y, item["size"] * 0.8, 6, -_angle_for(item, phase)),
+                     outline=_item_colour(scene, item, 1.1, 130), width=1)
+
+
+def _mode_estrellas_forma(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        draw.polygon(_shape(x, y, item["size"] * 1.8, 5, _angle_for(item, phase), 0.42),
+                     fill=_item_colour(scene, item, 1.9, 235))
+
+
+def _mode_cruces(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        arm = item["size"] * 1.6
+        thick = max(1, round(item["size"] * 0.55))
+        colour = _item_colour(scene, item)
+        draw.line([x - arm, y, x + arm, y], fill=colour, width=thick)
+        draw.line([x, y - arm, x, y + arm], fill=colour, width=thick)
+
+
+def _mode_engranajes(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase, 0.03)
+        angle = _angle_for(item, phase, 1)
+        outer = _shape(x, y, item["size"] * 1.7, 9, angle)
+        inner = _shape(x, y, item["size"] * 1.1, 9, angle)
+        draw.polygon(outer, fill=_item_colour(scene, item, 1.2, 190))
+        draw.polygon(inner, fill=_light(scene.colors[1], 0.55, 200))
+        draw.ellipse([x - item["size"] * 0.35, y - item["size"] * 0.35,
+                      x + item["size"] * 0.35, y + item["size"] * 0.35],
+                     fill=_item_colour(scene, item, 2.0, 240))
+
+
+def _mode_arcos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        radius = item["size"] * 1.9
+        start = (phase * 360 + item["offset"] * 360) % 360
+        draw.arc([x - radius, y - radius, x + radius, y + radius],
+                 start=start, end=start + 210, fill=_item_colour(scene, item), width=2)
+
+
+def _mode_espirales(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase, 0.04)
+        points = []
+        for step in range(15):
+            ratio = step / 14
+            theta = TAU * (ratio * 2 + _angle_for(item, phase) / TAU)
+            reach = item["size"] * 2.3 * ratio
+            points.append((x + reach * math.cos(theta), y + reach * math.sin(theta)))
+        draw.line(points, fill=_item_colour(scene, item, 1.3, 170), width=1)
+
+
+def _mode_cuadrados_huecos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        draw.polygon(_shape(x, y, item["size"] * 1.6, 4, _angle_for(item, phase) + math.pi / 4),
+                     outline=_item_colour(scene, item), width=2)
+
+
+def _mode_pentagonos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        draw.polygon(_shape(x, y, item["size"] * 1.7, 5, _angle_for(item, phase)),
+                     fill=_item_colour(scene, item, 1.5, 210))
+
+
+def _mode_octogonos(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase, 0.035)
+        draw.polygon(_shape(x, y, item["size"] * 1.5, 8, _angle_for(item, phase)),
+                     outline=_item_colour(scene, item, 1.7, 220), width=2)
+
+
+def _mode_flechas(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        size = item["size"]
+        points = _rotate(0, 0, [(size * 2.0, 0), (-size * 0.8, size), (-size * 0.2, 0),
+                                (-size * 0.8, -size)], _angle_for(item, phase))
+        draw.polygon([(x + px, y + py) for px, py in points],
+                     fill=_item_colour(scene, item, 1.8, 230))
+
+
+def _mode_zigzag(scene, draw, phase):
+    for item in scene.items:
+        base_x = (item["x"] + 0.18 * math.sin(TAU * (phase + item["offset"]))) * scene.width
+        base_y = item["y"] * scene.height
+        step = item["size"] * 0.9
+        points = [(base_x + index * step,
+                   base_y + (step if index % 2 else -step)) for index in range(9)]
+        draw.line(points, fill=_item_colour(scene, item), width=2)
+
+
+def _mode_corazones(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        points = []
+        for index in range(24):
+            t = TAU * index / 24
+            hx = 16 * math.sin(t) ** 3
+            hy = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+            points.append((x + hx * item["size"] / 12, y - hy * item["size"] / 12))
+        draw.polygon(points, fill=_item_colour(scene, item, 1.8, 235))
+
+
+def _mode_hojas(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        leaf = [(math.cos(TAU * index / 20) * item["size"] * 1.9,
+                 math.sin(TAU * index / 20) * item["size"] * 0.7) for index in range(20)]
+        rotated = _rotate(x, y, leaf, _angle_for(item, phase))
+        draw.polygon(rotated, fill=_item_colour(scene, item, 1.4, 200))
+        draw.line([x - item["size"] * 1.7, y, x + item["size"] * 1.7, y],
+                  fill=_item_colour(scene, item, 2.0, 240), width=1)
+
+
+def _mode_ondas_cuadradas(scene, draw, phase):
+    for item in scene.items:
+        points = []
+        for step in range(22):
+            u = step / 21
+            x = (item["x"] * 0.25 + u) * scene.width
+            direction = 1 if math.sin(TAU * (u * 3 + phase + item["offset"])) >= 0 else -1
+            y = (item["y"] + 0.16 * direction) * scene.height
+            points.append((x, y))
+        draw.line(points, fill=_item_colour(scene, item), width=2)
+
+
+def _mode_ladrillos(scene, draw, phase):
+    for item in scene.items[:2]:
+        dx = 0.12 * math.sin(TAU * (phase + item["offset"]))
+        dy = 0.08 * math.cos(TAU * (phase * 2 + item["offset"]))
+        for row in range(4):
+            for column in range(7):
+                width = scene.width / 7
+                height = scene.height / 4
+                x = (column + (0.5 if row % 2 else 0.0) + dx) * width - width * 0.35
+                y = (row + dy) * height
+                draw.rectangle([x, y, x + width * 0.68, y + height * 0.68],
+                               outline=_item_colour(scene, item, 1.4, 190), width=1)
+
+
+def _mode_mosaico(scene, draw, phase):
+    for item in scene.items[:3]:
+        size = item["size"] * (0.7 + 0.3 * (0.5 + 0.5 * math.sin(
+            TAU * (phase * 2 + item["offset"]))))
+        for row in range(3):
+            for column in range(9):
+                x = (column + 0.5) / 9 * scene.width + item["size"] * 0.2
+                y = (row + 0.5) / 3 * scene.height
+                draw.polygon(_shape(x, y, size, 4, math.pi / 4),
+                             fill=_item_colour(scene, item, 1.2, 150))
+
+
+def _mode_piramides(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase)
+        for layer in range(3):
+            reach = item["size"] * (2.0 - layer * 0.45)
+            base = y + layer * item["size"] * 0.9
+            draw.polygon([(x, base - reach * 1.2), (x - reach, base), (x + reach, base)],
+                         outline=_item_colour(scene, item, 1.5 + layer * 0.2, 220), width=2)
+
+
+def _mode_orbes(scene, draw, phase):
+    for item in scene.items:
+        x, y = _drift(scene, item, phase, 0.04)
+        for ring in range(3):
+            radius = item["size"] * (0.7 + ring * 0.55 + 0.15 * math.sin(
+                TAU * (phase + item["offset"] + ring / 3)))
+            draw.ellipse([x - radius, y - radius, x + radius, y + radius],
+                         outline=_item_colour(scene, item, 1.6, 200 - ring * 45), width=1)
+
+
+MODES = {
+    "triangulos": _mode_triangulos,
+    "rombos": _mode_rombos,
+    "hexagonos_huecos": _mode_hexagonos_huecos,
+    "estrellas_forma": _mode_estrellas_forma,
+    "cruces": _mode_cruces,
+    "engranajes": _mode_engranajes,
+    "arcos": _mode_arcos,
+    "espirales": _mode_espirales,
+    "cuadrados_huecos": _mode_cuadrados_huecos,
+    "pentagonos": _mode_pentagonos,
+    "octogonos": _mode_octogonos,
+    "flechas": _mode_flechas,
+    "zigzag": _mode_zigzag,
+    "corazones": _mode_corazones,
+    "hojas": _mode_hojas,
+    "ondas_cuadradas": _mode_ondas_cuadradas,
+    "ladrillos": _mode_ladrillos,
+    "mosaico": _mode_mosaico,
+    "piramides": _mode_piramides,
+    "orbes": _mode_orbes,
+}
+
+
+class Geometria(_Scene):
+    """Colección de formas geométricas animadas; la subclase elige el motivo."""
+
+    seed = 401
+    mode = "triangulos"
+
+    def setup(self):
+        self.items = [{
+            "x": self.random.random(),
+            "y": self.random.random(),
+            "size": self.random.uniform(3.0, 8.5),
+            "spin": self.random.uniform(-1.0, 1.0),
+            "offset": self.random.random(),
+            "tint": self.random.random(),
+        } for _ in range(16)]
+
+    def draw(self, draw, phase):
+        MODES[self.mode](self, draw, phase)
+
+
+class Triangulos(Geometria):
+    seed = 411
+    mode = "triangulos"
+
+
+class Rombos(Geometria):
+    seed = 421
+    mode = "rombos"
+
+
+class HexagonosHuecos(Geometria):
+    seed = 431
+    mode = "hexagonos_huecos"
+
+
+class EstrellasForma(Geometria):
+    seed = 441
+    mode = "estrellas_forma"
+
+
+class Cruces(Geometria):
+    seed = 451
+    mode = "cruces"
+
+
+class Engranajes(Geometria):
+    seed = 461
+    mode = "engranajes"
+
+
+class Arcos(Geometria):
+    seed = 471
+    mode = "arcos"
+
+
+class Espirales(Geometria):
+    seed = 481
+    mode = "espirales"
+
+
+class CuadradosHuecos(Geometria):
+    seed = 491
+    mode = "cuadrados_huecos"
+
+
+class Pentagonos(Geometria):
+    seed = 501
+    mode = "pentagonos"
+
+
+class Octogonos(Geometria):
+    seed = 511
+    mode = "octogonos"
+
+
+class Flechas(Geometria):
+    seed = 521
+    mode = "flechas"
+
+
+class Zigzag(Geometria):
+    seed = 531
+    mode = "zigzag"
+
+
+class Corazones(Geometria):
+    seed = 541
+    mode = "corazones"
+
+
+class Hojas(Geometria):
+    seed = 551
+    mode = "hojas"
+
+
+class OndasCuadradas(Geometria):
+    seed = 561
+    mode = "ondas_cuadradas"
+
+
+class Ladrillos(Geometria):
+    seed = 571
+    mode = "ladrillos"
+
+
+class Mosaico(Geometria):
+    seed = 581
+    mode = "mosaico"
+
+
+class Piramides(Geometria):
+    seed = 591
+    mode = "piramides"
+
+
+class Orbes(Geometria):
+    seed = 601
+    mode = "orbes"
+
+
 SCENES = {
     "particulas": Particulas,
     "burbujas": Burbujas,
@@ -766,13 +1162,38 @@ SCENES = {
     "espectro": Espectro,
     "tunel_cuadros": TunelCuadros,
     "nodos": Nodos,
+    "triangulos": Triangulos,
+    "rombos": Rombos,
+    "hexagonos_huecos": HexagonosHuecos,
+    "estrellas_forma": EstrellasForma,
+    "cruces": Cruces,
+    "engranajes": Engranajes,
+    "arcos": Arcos,
+    "espirales": Espirales,
+    "cuadrados_huecos": CuadradosHuecos,
+    "pentagonos": Pentagonos,
+    "octogonos": Octogonos,
+    "flechas": Flechas,
+    "zigzag": Zigzag,
+    "corazones": Corazones,
+    "hojas": Hojas,
+    "ondas_cuadradas": OndasCuadradas,
+    "ladrillos": Ladrillos,
+    "mosaico": Mosaico,
+    "piramides": Piramides,
+    "orbes": Orbes,
 }
 
 
-def frames(colors, size, pattern, count):
-    """Fotogramas del efecto 2D, o None si el patrón no es una escena."""
+def scene(colors, size, pattern, mix=0.0, feather=False):
+    """Instancia de la escena del patrón, o None si no es una escena 2D."""
     scene_class = SCENES.get(pattern)
-    if scene_class is None:
+    return scene_class(colors, size, mix, feather) if scene_class is not None else None
+
+
+def frames(colors, size, pattern, count, mix=0.0, feather=True):
+    """Fotogramas del efecto 2D, o None si el patrón no es una escena."""
+    scene_object = scene(colors, size, pattern, mix, feather)
+    if scene_object is None:
         return None
-    scene = scene_class(colors, size)
-    return [scene.frame(index / count) for index in range(count)]
+    return [scene_object.frame(index / count) for index in range(count)]

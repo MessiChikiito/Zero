@@ -85,9 +85,9 @@ class SettingsWindowTests(unittest.TestCase):
         window._save_player_width()
         self.assertEqual(app_settings.mini_player_width(0), 700)
 
-        window.player_speed.set(2.4)
+        window.player_speed.set(0.15)
         window._save_player_speed()
-        self.assertAlmostEqual(app_settings.mini_player_speed(), 2.4, places=2)
+        self.assertAlmostEqual(app_settings.mini_player_speed(), 0.15, places=2)
 
         window.sync_mini_player(False)
         self.assertFalse(window.mini_player.get())
@@ -114,11 +114,11 @@ class SettingsWindowTests(unittest.TestCase):
 
         self.assertEqual(window.preview.winfo_class(), "Canvas")
         deadline = time.time() + 15
-        while time.time() < deadline and not window._preview_frames:
+        while time.time() < deadline and not window._preview_ready:
             window._preview_tick()
             self.root.update()
             time.sleep(0.05)
-        self.assertTrue(window._preview_frames)
+        self.assertTrue(window._preview_ready)
 
         before = window._preview_phase
         window._preview_tick()

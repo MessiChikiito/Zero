@@ -395,6 +395,10 @@ class ZeroBrowserTests(unittest.TestCase):
 
         self.assertEqual(navigation_url("music.youtube.com"), "https://music.youtube.com")
         self.assertEqual(navigation_url("Daft Punk"), "https://www.google.com/search?q=Daft+Punk")
+        self.assertEqual(navigation_url("Daft Punk", music=True),
+                         "https://music.youtube.com/search?q=Daft+Punk")
+        self.assertEqual(navigation_url("https://example.com/x", music=True),
+                         "https://example.com/x")
         with self.assertRaises(ValueError):
             navigation_url("file:///C:/Windows")
 

@@ -23,18 +23,27 @@ _DEFAULTS = {"log_enabled": True, "voice_style": DEFAULT_STYLE, "voice_hud": asd
              "window_opacity": _OPACITY, "ui_scale": 100, "chat_font_scale": 100,
              "chat_compact": False, "windows": {}, "chat_history": True, "handsfree": False,
              "discord_presence": False, "mini_player": False, "mini_player_opacity": 62,
-             "mini_player_pattern": "particulas", "mini_player_fps": 0, "mini_player_speed": 0.5,
+             "mini_player_pattern": "particulas", "mini_player_fps": 0, "mini_player_speed": 0.1,
              "mini_player_width": 620, "mini_player_reactive": True,
              "mini_player_audio_gain": 1.0, "mini_player_monitors": [0],
              "mini_player_patterns": {}, "mini_player_widths": {},
+             "mini_player_text_speed": 75, "mini_player_text_scale": 100,
+             "mini_player_pip_scale": 100, "mini_player_rounded": False,
+             "mini_player_over_fullscreen": False,
+             "mini_player_x": -1,
              "mini_player_icons": "fluent"}
 _MINI_OPACITY_RANGE = (40, 100)
 _MINI_WIDTH_RANGE = (420, 1100)
-_MINI_GAIN_RANGE = (0.2, 3.0)
+_MINI_GAIN_RANGE = (0.2, 1.0)
+_MINI_TEXT_SPEED_RANGE = (25, 200)
+_MINI_TEXT_SCALE_RANGE = (60, 180)
+_MINI_PIP_SCALE_RANGE = (60, 160)
+# Posición horizontal de la barra desde el borde del monitor (-1 = automática).
+_MINI_X_RANGE = (0, 4000)
 _MINI_PATTERNS = tuple(_BACKDROP_PATTERNS)
 _MINI_ICON_THEMES = ("fluent", "cyber", "clasico")
 _MINI_FPS = (0, 60, 30)
-_MINI_SPEED_RANGE = (0.2, 3.0)
+_MINI_SPEED_RANGE = (0.01, 0.2)
 
 
 def _window_rects(value):
@@ -57,7 +66,18 @@ def _bounded_float(value, bounds, default):
     """Igual que _bounded pero para valores con decimales: recorta al rango."""
     if type(value) is bool or type(value) not in (int, float):
         return default
-    return round(min(bounds[1], max(bounds[0], float(value))), 1)
+    return round(min(bounds[1], max(bounds[0], float(value))), 2)
+
+
+def _mini_x(value):
+    """Posición horizontal: -1 (automática) o un desplazamiento válido."""
+    if value == -1:
+        return -1
+    if type(value) is bool or type(value) is not int:
+        return -1
+    if _MINI_X_RANGE[0] <= value <= _MINI_X_RANGE[1]:
+        return value
+    return -1
 
 
 def _window_opacity_percent(value):
@@ -111,8 +131,26 @@ def _load(path: Path, mtime: int, size: int):
     if "mini_player_width" in data:
         settings["mini_player_width"] = _bounded(
             data["mini_player_width"], _MINI_WIDTH_RANGE, _DEFAULTS["mini_player_width"])
+    if "mini_player_text_speed" in data:
+        settings["mini_player_text_speed"] = _bounded(
+            data["mini_player_text_speed"], _MINI_TEXT_SPEED_RANGE,
+            _DEFAULTS["mini_player_text_speed"])
+    if "mini_player_text_scale" in data:
+        settings["mini_player_text_scale"] = _bounded(
+            data["mini_player_text_scale"], _MINI_TEXT_SCALE_RANGE,
+            _DEFAULTS["mini_player_text_scale"])
+    if "mini_player_pip_scale" in data:
+        settings["mini_player_pip_scale"] = _bounded(
+            data["mini_player_pip_scale"], _MINI_PIP_SCALE_RANGE,
+            _DEFAULTS["mini_player_pip_scale"])
     if type(data.get("mini_player_reactive")) is bool:
         settings["mini_player_reactive"] = data["mini_player_reactive"]
+    if type(data.get("mini_player_rounded")) is bool:
+        settings["mini_player_rounded"] = data["mini_player_rounded"]
+    if type(data.get("mini_player_over_fullscreen")) is bool:
+        settings["mini_player_over_fullscreen"] = data["mini_player_over_fullscreen"]
+    if "mini_player_x" in data:
+        settings["mini_player_x"] = _mini_x(data["mini_player_x"])
     if data.get("mini_player_icons") in _MINI_ICON_THEMES:
         settings["mini_player_icons"] = data["mini_player_icons"]
     if "mini_player_patterns" in data and isinstance(data["mini_player_patterns"], dict):
@@ -132,7 +170,7 @@ def _load(path: Path, mtime: int, size: int):
                 monitors.append(item)
         settings["mini_player_monitors"] = monitors or [0]
     if "mini_player_audio_gain" in data:
-        settings["mini_player_audio_gain"] = _bounded(
+        settings["mini_player_audio_gain"] = _bounded_float(
             data["mini_player_audio_gain"], _MINI_GAIN_RANGE,
             _DEFAULTS["mini_player_audio_gain"])
     if "windows" in data:
@@ -183,11 +221,30 @@ def save_settings(data) -> None:
     if "mini_player_speed" in current:
         current["mini_player_speed"] = _bounded_float(
             current["mini_player_speed"], _MINI_SPEED_RANGE, _DEFAULTS["mini_player_speed"])
+    if "mini_player_text_speed" in current:
+        current["mini_player_text_speed"] = _bounded(
+            current["mini_player_text_speed"], _MINI_TEXT_SPEED_RANGE,
+            _DEFAULTS["mini_player_text_speed"])
+    if "mini_player_text_scale" in current:
+        current["mini_player_text_scale"] = _bounded(
+            current["mini_player_text_scale"], _MINI_TEXT_SCALE_RANGE,
+            _DEFAULTS["mini_player_text_scale"])
+    if "mini_player_pip_scale" in current:
+        current["mini_player_pip_scale"] = _bounded(
+            current["mini_player_pip_scale"], _MINI_PIP_SCALE_RANGE,
+            _DEFAULTS["mini_player_pip_scale"])
     if "mini_player_icons" in current and current["mini_player_icons"] not in _MINI_ICON_THEMES:
         current["mini_player_icons"] = _DEFAULTS["mini_player_icons"]
     if "mini_player_width" in current:
         current["mini_player_width"] = _bounded(
             current["mini_player_width"], _MINI_WIDTH_RANGE, _DEFAULTS["mini_player_width"])
+    if "mini_player_rounded" in current and type(current["mini_player_rounded"]) is not bool:
+        current["mini_player_rounded"] = _DEFAULTS["mini_player_rounded"]
+    if ("mini_player_over_fullscreen" in current
+            and type(current["mini_player_over_fullscreen"]) is not bool):
+        current["mini_player_over_fullscreen"] = _DEFAULTS["mini_player_over_fullscreen"]
+    if "mini_player_x" in current:
+        current["mini_player_x"] = _mini_x(current["mini_player_x"])
     PATH.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=PATH.parent, mode="w", encoding="utf-8", delete=False,
@@ -301,9 +358,27 @@ def mini_player_fps() -> int:
 
 
 def mini_player_speed() -> float:
-    """Velocidad del bucle del fondo (0,2 = muy lenta, 3 = rápida)."""
+    """Velocidad del bucle del fondo (0,01 = muy lenta, 0,2 = rápida)."""
     return _bounded_float(read_settings().get("mini_player_speed"), _MINI_SPEED_RANGE,
                           _DEFAULTS["mini_player_speed"])
+
+
+def mini_player_text_speed() -> int:
+    """Velocidad del carrusel de texto en porcentaje (100 = la de siempre)."""
+    return _bounded(read_settings().get("mini_player_text_speed"), _MINI_TEXT_SPEED_RANGE,
+                    _DEFAULTS["mini_player_text_speed"])
+
+
+def mini_player_text_scale() -> int:
+    """Tamaño del texto del reproductor en porcentaje."""
+    return _bounded(read_settings().get("mini_player_text_scale"), _MINI_TEXT_SCALE_RANGE,
+                    _DEFAULTS["mini_player_text_scale"])
+
+
+def mini_player_pip_scale() -> int:
+    """Tamaño de la tarjeta PiP en porcentaje."""
+    return _bounded(read_settings().get("mini_player_pip_scale"), _MINI_PIP_SCALE_RANGE,
+                    _DEFAULTS["mini_player_pip_scale"])
 
 
 def mini_player_width(monitor=None) -> int:
@@ -321,6 +396,21 @@ def mini_player_reactive() -> bool:
     return bool(read_settings().get("mini_player_reactive", True))
 
 
+def mini_player_rounded() -> bool:
+    """Esquinas redondeadas en la barra de tareas (sin degradados a los lados)."""
+    return bool(read_settings().get("mini_player_rounded", False))
+
+
+def mini_player_over_fullscreen() -> bool:
+    """La barra sigue visible aunque haya una app a pantalla completa delante."""
+    return bool(read_settings().get("mini_player_over_fullscreen", False))
+
+
+def mini_player_x() -> int:
+    """Píxeles desde el borde del monitor donde empieza la barra (-1 = automático)."""
+    return _mini_x(read_settings().get("mini_player_x", -1))
+
+
 def mini_player_icons() -> str:
     """Juego de símbolos del reproductor (fluent, cyber o clasico)."""
     value = read_settings().get("mini_player_icons")
@@ -329,8 +419,8 @@ def mini_player_icons() -> str:
 
 def mini_player_audio_gain() -> float:
     """Sensibilidad del sonido: cuánto aceleran y respiran los patrones."""
-    return _bounded(read_settings().get("mini_player_audio_gain"), _MINI_GAIN_RANGE,
-                    _DEFAULTS["mini_player_audio_gain"])
+    return _bounded_float(read_settings().get("mini_player_audio_gain"), _MINI_GAIN_RANGE,
+                          _DEFAULTS["mini_player_audio_gain"])
 
 
 def window_geometry(key):

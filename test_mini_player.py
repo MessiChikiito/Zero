@@ -8,7 +8,6 @@ from pathlib import Path
 from unittest import mock
 
 from PIL import Image
-from PIL import ImageTk
 
 import core.app_settings as app_settings
 import core.album_backdrop as album_backdrop
@@ -53,7 +52,8 @@ class BackdropTests(unittest.TestCase):
             frames = album_backdrop.frames(colors, (80, 16), pattern, count=4, edge=(32, 32, 32))
             self.assertEqual(len(frames), 4)
             self.assertEqual(frames[0].size, (80, 16))
-            seen.add(frames[1].tobytes())
+            # El bucle completo: hay efectos que casi siempre están apagados.
+            seen.add(b"".join(frame.tobytes() for frame in frames))
         self.assertEqual(len(seen), len(album_backdrop.PATTERNS))
 
     def test_every_pattern_survives_a_short_palette(self):
@@ -111,6 +111,10 @@ class BackdropTests(unittest.TestCase):
                              {frame.getpixel((0, y))})
             self.assertEqual({right.getpixel((x, y)) for x in range(24)},
                              {frame.getpixel((79, y))})
+
+    def test_mix3_survives_a_short_palette(self):
+        for colors in ([], [(10, 20, 30)], [(10, 20, 30), (40, 50, 60)]):
+            self.assertEqual(len(album_backdrop._mix3(colors, 0.9)), 3, colors)
 
 
 class _Window:
@@ -185,7 +189,11 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.addCleanup(request.stop)
 
     def _player(self):
-        player = mini_player.MiniPlayer(self.root)
+        # El resultado de foreground_is_fullscreen depende del escritorio real:
+        # durante el arranque de la barra se fija para que las pruebas no se
+        # escondan solo porque la terminal esté maximizada.
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=False):
+            player = mini_player.MiniPlayer(self.root)
         self.addCleanup(lambda: player.close(notify=False))
         return player
 
@@ -198,13 +206,360 @@ class MiniPlayerWindowTests(unittest.TestCase):
         }
 
         player._apply((json.dumps(state), "current"))
+        # La primera lectura de una canción nueva arranca el reloj en 0:00 y
+        # pide el estado otra vez (el navegador aún devuelve la posición vieja).
+        player._apply((json.dumps(state), "current"))
 
-        self.assertEqual(player.title.cget("text"), "Magnetic")
-        self.assertEqual(player.artist.cget("text"), "ILLIT")
-        self.assertEqual(player.elapsed.cget("text"), "2:15")
-        self.assertEqual(player.total.cget("text"), "2:40")
-        self.assertEqual(player.play.cget("text"), mini_player.glyphs_for(player._icon_family)["pause"])
-        self.assertEqual(player.like.cget("text"), mini_player.glyphs_for(player._icon_family)["heart_on"])
+        self.assertEqual(player.pip_text(player.title), "Magnetic")
+        self.assertEqual(player.pip_text(player.artist), "ILLIT")
+        self.assertEqual(player.pip_text(player.elapsed), "2:15")
+        self.assertEqual(player.pip_text(player.total), "2:40")
+        self.assertEqual(player.pip_text(player.play),
+                         mini_player.glyphs_for(player._icon_family)["pause"])
+        self.assertEqual(player.pip_text(player.like),
+                         mini_player.glyphs_for(player._icon_family)["heart_on"])
+
+    def test_the_clock_starts_over_when_the_song_changes(self):
+        player = self._player()
+        first = {"title": "Magnetic", "artist": "ILLIT", "playing": True,
+                 "position": 135.0, "duration": 160.0, "id": "uno"}
+        second = {"title": "Nocturne", "artist": "Laufey", "playing": True,
+                  # Posición y duración de la canción anterior: las que devuelve
+                  # el navegador mientras cambia el vídeo.
+                  "position": 135.0, "duration": 160.0, "id": "dos"}
+        player._apply((json.dumps(first), "current"))
+        player._apply((json.dumps(first), "current"))
+        self.assertEqual(player.pip_text(player.elapsed), "2:15")
+
+        with mock.patch.object(player, "_refresh_state") as refreshed, \
+                mock.patch.object(mini_player, "_forget_state") as forgotten:
+            player._apply((json.dumps(second), "current"))
+
+        self.assertEqual(player.pip_text(player.elapsed), "0:00")
+        # La barra también arranca desde el principio, no donde iba la anterior.
+        thumb = player.pip_canvas.coords(player.pip_canvas.find_withtag("pip-thumb")[0])
+        self.assertLessEqual(thumb[0], player._pip_bar_rect[0] + player.px(4))
+        self.assertTrue(forgotten.called, "hay que pedir el estado de la canción nueva")
+        self.assertTrue(refreshed.called)
+
+    def test_the_bar_starts_over_when_the_track_reaches_the_end(self):
+        player = self._player()
+        state = {"title": "Magnetic", "artist": "ILLIT", "playing": True,
+                 "position": 159.6, "duration": 160.0, "id": "uno"}
+        player._apply((json.dumps(state), "current"))
+
+        self.assertEqual(player._bar_value(), 0.0)
+        # Si se pausa en el último instante, la barra vuelve a mostrar el final.
+        player._apply((json.dumps({**state, "playing": False, "paused": True}), "current"))
+        self.assertAlmostEqual(player._bar_value(), 0.9975, places=3)
+
+    def test_the_bar_clears_while_autoplay_loads_the_next_track(self):
+        player = self._player()
+        first = {"title": "Magnetic", "artist": "ILLIT", "playing": True,
+                 "position": 159.9, "duration": 160.0, "id": "uno"}
+        player._apply((json.dumps(first), "current"))
+
+        # El vídeo terminó y el navegador todavía no ha cambiado de pista.
+        ended = {**first, "position": 160.0, "playing": False, "paused": False}
+        player._apply((json.dumps(ended), "current"))
+        self.assertTrue(player._awaiting_next)
+        self.assertEqual(player._bar_value(), 0.0)
+
+        # La pista siguiente empieza antes de que cambie el identificador.
+        started = {**first, "position": 0.4, "duration": 200.0}
+        player._apply((json.dumps(started), "current"))
+        self.assertFalse(player._awaiting_next)
+        self.assertAlmostEqual(player._bar_value(), 0.002, places=3)
+
+    def test_a_position_rewind_resets_the_bar_even_without_a_new_id(self):
+        player = self._player()
+        first = {"title": "Magnetic", "artist": "ILLIT", "playing": True,
+                 "position": 155.0, "duration": 160.0, "id": "uno"}
+        player._apply((json.dumps(first), "current"))
+        player._apply((json.dumps(first), "current"))
+
+        with mock.patch.object(player, "_refresh_state"), \
+                mock.patch.object(mini_player, "_forget_state"):
+            player._apply((json.dumps({**first, "position": 0.0}), "current"))
+
+        self.assertEqual(player._bar_value(), 0.0)
+        self.assertGreater(player._fresh_until, time.monotonic())
+
+    def test_a_new_song_keeps_the_bar_at_zero_when_the_backdrop_repaints(self):
+        player = self._player()
+        first = {"title": "Magnetic", "artist": "ILLIT", "playing": True,
+                 "position": 135.0, "duration": 160.0, "id": "uno"}
+        second = {"title": "Nocturne", "artist": "Laufey", "playing": True,
+                  # El navegador aún devuelve la posición de la canción anterior.
+                  "position": 135.0, "duration": 160.0, "id": "dos"}
+        player._apply((json.dumps(first), "current"))
+        player._apply((json.dumps(first), "current"))
+
+        with mock.patch.object(player, "_refresh_state"), \
+                mock.patch.object(mini_player, "_forget_state"):
+            player._apply((json.dumps(second), "current"))
+
+        # Al cargar la portada nueva el fondo se reconstruye y repinta la barra
+        # desde el estado: no debe recuperar la posición de la canción anterior.
+        player._fingerprint = None
+        player._rebuild_backdrop()
+
+        self.assertEqual(player._bar_value(), 0.0)
+        left, _right = player._strip_bar_span()
+        _x1, _y1, end, _y2 = player.strip_canvas.coords(player.strip_bar)
+        self.assertEqual(end, left)
+        thumb = player.pip_canvas.coords(player.pip_canvas.find_withtag("pip-thumb")[0])
+        self.assertLessEqual(thumb[0], player._pip_bar_rect[0] + player.px(4))
+
+        # El siguiente sondeo todavía puede traer la posición vieja: la barra
+        # sigue a cero hasta que el navegador informe de una posición nueva.
+        player._apply((json.dumps(second), "current"))
+        self.assertEqual(player._bar_value(), 0.0)
+
+        reset = {**second, "position": 0.5, "duration": 200.0}
+        player._apply((json.dumps(reset), "current"))
+        self.assertAlmostEqual(player._bar_value(), 0.5 / 200.0)
+
+    def test_the_strip_backdrop_crossfades_between_songs(self):
+        player = self._player()
+        player._build_strip_scene([(220, 20, 20), (20, 20, 20)], "onda")
+        player._strip_old = None
+        player._build_strip_scene([(20, 20, 220), (20, 20, 20)], "onda")
+        self.assertIsNotNone(player._strip_old)
+
+        player._fade_at = time.monotonic() - mini_player.TRANSITION_S / 2
+        middle = player._strip_frame(0.0)
+        player._fade_at = time.monotonic() - mini_player.TRANSITION_S * 2
+        final = player._strip_frame(0.0)
+
+        def mean(image, channel):
+            return image.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))[channel]
+
+        # A mitad del fundido hay de los dos colores: no es un salto seco.
+        self.assertGreater(mean(middle, 0), mean(final, 0) + 15)
+        self.assertLess(mean(middle, 2), mean(final, 2) - 15)
+        player._stop_frames()
+
+    def test_a_static_backdrop_also_fades_between_songs(self):
+        player = self._player()
+        player._pattern = "fijo"
+        player._strip_shown = True
+        player._build_strip_scene([(220, 20, 20), (20, 20, 20)], "fijo")
+        player._strip_old = None
+        player._build_strip_scene([(20, 20, 220), (20, 20, 20)], "fijo")
+        player._fade_at = time.monotonic() - mini_player.TRANSITION_S / 2
+
+        player._fade_step()
+
+        # El lienzo se repinta con el fundido a medias y no se queda el de antes.
+        self.assertIsNotNone(player._bg_photo)
+        self.assertIsNotNone(player._strip_old)
+
+    def test_the_card_backdrop_crossfades_between_songs(self):
+        player = self._player()
+        player._build_pip_scene([(220, 30, 40), (20, 20, 20)], "onda")
+        player._pip_old = None
+        player._build_pip_scene([(20, 30, 220), (20, 20, 20)], "onda")
+        self.assertIsNotNone(player._pip_old)
+
+        player._pip_fade_at = time.monotonic() - mini_player.TRANSITION_S / 2
+        middle = player._pip_frame_image(0.0).convert("RGB")
+        player._pip_fade_at = time.monotonic() - mini_player.TRANSITION_S * 2
+        final = player._pip_frame_image(0.0).convert("RGB")
+
+        def mean(image, channel):
+            return image.resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))[channel]
+
+        self.assertGreater(mean(middle, 0), mean(final, 0) + 20)
+        self.assertLess(mean(middle, 2), mean(final, 2) - 20)
+
+    def test_the_cover_crossfades_between_songs(self):
+        player = self._player()
+        red = Image.new("RGB", (20, 20), (200, 10, 10))
+        blue = Image.new("RGB", (20, 20), (10, 10, 200))
+        player._cover_url = "uno"
+        player._set_cover(red, red, "uno", red)
+        player._cover_url = "dos"
+        player._set_cover(blue, blue, "dos", blue)
+        self.assertIsNotNone(player._cover_old)
+
+        blended = []
+        with mock.patch.object(mini_player, "mix_image",
+                               side_effect=lambda a, b, amount: blended.append(amount) or b):
+            player._cover_at = time.monotonic() - mini_player.TRANSITION_S / 2
+            player._paint_cover_fade()
+
+        # Funde la portada pequeña y la grande, no las cambia de golpe.
+        self.assertEqual(len(blended), 2)
+        self.assertTrue(0.2 < blended[0] < 0.8, blended)
+
+        player._cover_at = time.monotonic() - mini_player.TRANSITION_S * 2
+        player._paint_cover_fade()
+        self.assertIsNone(player._cover_old)
+
+    def test_rounded_bar_clips_its_corners(self):
+        player = self._player()
+        frame = Image.new("RGB", (player._strip_width, player._bar_height), (40, 70, 90))
+
+        player._apply_rounded(True)
+        card = player._round_strip_frame(frame)
+
+        # Sin degradados a los lados y con las esquinas en el color clave.
+        self.assertEqual(player._wing_extent(), (0, 0))
+        self.assertEqual(card.getpixel((0, 0)), mini_player.STRIP_KEY_RGB)
+        self.assertEqual(card.getpixel((card.width - 1, card.height - 1)),
+                         mini_player.STRIP_KEY_RGB)
+        self.assertNotEqual(card.getpixel((card.width // 2, card.height // 2)),
+                            mini_player.STRIP_KEY_RGB)
+        self.assertEqual(str(player.strip.attributes("-transparentcolor")),
+                         mini_player.STRIP_KEY)
+
+        player._apply_rounded(False)
+        self.assertEqual(player._wing_extent()[0], player._feather_px)
+        self.assertEqual(str(player.strip.attributes("-transparentcolor")), "")
+
+    def test_the_bar_x_position_comes_from_the_setting(self):
+        player = self._player()
+
+        def refresh():
+            with mock.patch.object(mini_player, "foreground_is_fullscreen",
+                                   return_value=False), \
+                    mock.patch.object(mini_player.MiniPlayer, "_raise_window"):
+                player._update_visibility()
+
+        app_settings.save_settings({"mini_player_x": 300})
+        refresh()
+        self.assertEqual(player._strip_x, player._area[0] + 300)
+        self.assertEqual(int(player.strip.geometry().split("+")[1]), player._strip_x)
+
+        # Pegada al borde derecho del monitor, nunca fuera.
+        app_settings.save_settings({"mini_player_x": 3900})
+        refresh()
+        self.assertEqual(player._strip_x,
+                         max(player._area[0], player._area[2] - player._strip_width))
+
+        # Automática: deja sitio al degradado.
+        app_settings.save_settings({"mini_player_x": -1})
+        refresh()
+        self.assertEqual(player._strip_x - player._area[0],
+                         max(player.px(12), player._feather_px))
+
+        # Con esquinas redondeadas no hay degradado: se queda a 12 px del borde.
+        player._rounded = True
+        player._place_strip()
+        self.assertEqual(player._strip_x - player._area[0], player.px(12))
+
+    def _pip_event(self, player, x, y, root_x=None, root_y=None):
+        left, top = player._pip_position()
+        return type("Event", (), {
+            "x": x, "y": y,
+            "x_root": left + x if root_x is None else root_x,
+            "y_root": top + y if root_y is None else root_y,
+            "widget": player.pip_canvas,
+        })()
+
+    def test_dragging_the_edge_resizes_the_card(self):
+        player = self._player()
+        player._pip_enabled = True
+        player.show_pip()
+        player.root.update()
+        width, height = player._pip_size()
+        left, top = player._pip_position()
+
+        player._pip_press(self._pip_event(player, width - 3, height // 2))
+        self.assertIsNotNone(player._resize_edges, "el filo debe agarrarse para cambiar el tamaño")
+        for step in range(1, 9):
+            player._pip_motion(self._pip_event(player, width - 3 + step * 12,
+                                               height // 2,
+                                               root_x=left + width - 3 + step * 12,
+                                               root_y=top + height // 2))
+        player._pip_release(self._pip_event(player, width - 3, height // 2))
+
+        self.assertGreater(player._pip_scale, 1.1)
+        self.assertGreater(player._pip_size()[0], width)
+        # El lado que no se toca no se mueve.
+        self.assertEqual(player._pip_position()[0], left)
+        self.assertEqual(app_settings.mini_player_pip_scale(),
+                         int(round(player._pip_scale * 100)))
+
+    def test_dragging_the_left_edge_keeps_the_right_side_still(self):
+        player = self._player()
+        player._pip_enabled = True
+        player.show_pip()
+        width, height = player._pip_size()
+        # Lejos del borde de la pantalla: si no, el ajuste la frenaría.
+        player._apply_pip_scale(100, position=(player._area[0] + 400, 240))
+        player.root.update()
+        left, top = player._pip_position()
+        right = left + width
+
+        player._pip_press(self._pip_event(player, 2, height // 2))
+        for step in range(1, 6):
+            player._pip_motion(self._pip_event(player, 2 - step * 6, height // 2,
+                                               root_x=left + 2 - step * 6,
+                                               root_y=top + height // 2))
+        player._pip_release(self._pip_event(player, 2, height // 2))
+
+        new_left, _new_top = player._pip_position()
+        self.assertLess(new_left, left)
+        self.assertLessEqual(abs(new_left + player._pip_size()[0] - right), 2)
+
+    def test_the_close_button_is_not_a_resize_edge(self):
+        player = self._player()
+        player._pip_enabled = True
+        player.show_pip()
+        player.root.update()
+        width, height = player._pip_size()
+
+        with mock.patch.object(player.pip_canvas, "find_withtag",
+                               return_value=(player.pip_close,)):
+            edges = player._pip_edge_at(self._pip_event(player, width - 4, 6))
+
+        self.assertIsNone(edges, "en la ✕ manda el botón de cerrar")
+
+    def test_the_middle_of_the_card_is_not_a_resize_edge(self):
+        player = self._player()
+        player._pip_enabled = True
+        player.show_pip()
+        player.root.update()
+        width, height = player._pip_size()
+
+        self.assertIsNone(player._pip_edge_at(self._pip_event(player, width // 2,
+                                                              height // 2)))
+        player._pip_hover(self._pip_event(player, width - 3, height // 2))
+        self.assertEqual(str(player.pip_canvas.cget("cursor")), "size_we")
+        player._pip_hover(self._pip_event(player, width // 2, height // 2))
+        self.assertEqual(str(player.pip_canvas.cget("cursor")), "")
+        self.assertEqual(player._resize_cursor((False, True, False, False)), "size_we")
+        self.assertEqual(player._resize_cursor((True, False, True, False)), "size_nwse")
+        self.assertEqual(player._resize_cursor((False, True, True, False)), "size_nesw")
+        self.assertEqual(player._resize_cursor((False, False, False, True)), "size_ns")
+
+    def test_the_progress_line_stays_inside_the_rounded_bar(self):
+        player = self._player()
+        player._rounded = True
+        player._layout_strip()
+        left, right = player._strip_bar_span()
+
+        self.assertEqual(left, player._strip_radius())
+        self.assertEqual(right, player._strip_width - player._strip_radius())
+        player._paint_strip_bar(0.5)
+        track = player.strip_canvas.coords(player.strip_bar_track)
+        self.assertEqual((track[0], track[2]), (left, right))
+        fill = player.strip_canvas.coords(player.strip_bar)
+        self.assertAlmostEqual(fill[2], left + (right - left) * 0.5, places=1)
+
+        # Sin esquinas redondeadas la línea vuelve a ir de lado a lado.
+        player._rounded = False
+        self.assertEqual(player._strip_bar_span(), (0, player._strip_width))
+
+    def test_progress_line_stays_visible_with_near_black_art(self):
+        player = self._player()
+        player._palette = [(8, 8, 8), (20, 20, 20), (40, 40, 40)]
+
+        track, progress = player._bar_colours()
+        channels = lambda value: [int(value[index:index + 2], 16) for index in (1, 3, 5)]
+        self.assertGreater(sum(channels(progress)), sum(channels(track)) + 250)
 
     def test_copy_link_uses_the_current_video(self):
         player = self._player()
@@ -224,21 +579,224 @@ class MiniPlayerWindowTests(unittest.TestCase):
 
         for fraction in (0.0, 0.5, 1.0):
             player._paint_bar(fraction)
-            thumbs = [item for item in player.bar.find_all()
-                      if player.bar.type(item) == "oval"]
+            thumbs = player.pip_canvas.find_withtag("pip-thumb")
             self.assertEqual(len(thumbs), 1, fraction)
 
         player._paint_strip_bar(0.0)
         self.assertTrue(player.strip_canvas.itemcget(player.strip_bar_track, "fill"))
 
+    def test_pip_draws_its_backdrop_on_the_fly(self):
+        player = self._player()
+        app_settings.save_settings({"mini_player_pattern": "particulas"})
+        player._pattern = "particulas"
+        with Image.open(BytesIO(_cover_bytes())) as cover:
+            player._cover_image = cover.convert("RGB").copy()
+
+        player._rebuild_backdrop()
+
+        first = player._pip_frame_image(0.0)
+        later = player._pip_frame_image(0.35)
+        self.assertIsNotNone(player._pip_scene)
+        self.assertEqual(first.size, (player._pip_px(mini_player.PIP_WIDTH),
+                                      player._pip_px(mini_player.PIP_HEIGHT)))
+        self.assertNotEqual(first.tobytes(), later.tobytes())
+        self.assertEqual(player.pip_canvas.type(player._pip_bg), "image")
+
+        # Los patrones que no son escena (degradados) también se dibujan al vuelo.
+        player._build_pip_scene(player._palette, "onda")
+        self.assertIsNone(player._pip_scene)
+        self.assertEqual(player._pip_frame_image(0.2).size, first.size)
+
+    def test_pip_size_follows_its_setting(self):
+        player = self._player()
+        app_settings.save_settings({"mini_player_pip_scale": 130})
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=False), \
+                mock.patch.object(mini_player.MiniPlayer, "_raise_window"):
+            player._update_visibility()
+
+        self.assertAlmostEqual(player._pip_scale, 1.3, places=2)
+        self.assertEqual(player._pip_size(), (player._pip_px(mini_player.PIP_WIDTH),
+                                              player._pip_px(mini_player.PIP_HEIGHT)))
+        self.assertGreater(player._pip_size()[0], player.px(mini_player.PIP_WIDTH))
+
+    def test_showing_the_pip_keeps_it_off_the_taskbar(self):
+        player = self._player()
+        width, height = player._pip_size()
+        player.pip.geometry(f"{width}x{height}+{player._area[0] + 20}"
+                            f"+{player._area[3] - 5}")
+        player.root.update()
+
+        player.show_pip()
+        player.root.update()
+
+        self.assertLessEqual(player.pip.winfo_y() + height, player._area[3])
+
+    def test_growing_the_card_keeps_it_out_of_the_taskbar(self):
+        player = self._player()
+        player._pip_enabled = True
+        width, height = player._pip_size()
+        player.pip.geometry(f"{width}x{height}+{player._area[0] + 20}"
+                            f"+{player._area[3] - height}")
+        player.root.update()
+        player.show_pip()
+        player.root.update()
+
+        player._apply_pip_scale(150)
+        player.root.update()
+
+        big_width, big_height = player._pip_size()
+        self.assertGreater(big_height, height)
+        self.assertEqual(player.pip.winfo_x(), player._area[0] + 20)
+        self.assertLessEqual(player.pip.winfo_y() + big_height, player._area[3])
+        self.assertLessEqual(player.pip.winfo_x() + big_width, player._area[2])
+
+    def test_pip_texts_are_trimmed_instead_of_cut(self):
+        player = self._player()
+        state = {"title": "Earth Song", "playing": True,
+                 "artist": "Michael Jackson • HIStory: PAST, PRESENT AND FUTURE, BOOK I",
+                 "duration": 160.0, "position": 10.0, "art": ""}
+
+        player._apply((json.dumps(state), "current"))
+
+        text = player.pip_text(player.artist)
+        self.assertTrue(text.endswith("…"), text)
+        self.assertLessEqual(player._pip_artist_font.measure(text), player._pip_text_width)
+
+    def test_pip_shows_a_note_while_there_is_no_cover(self):
+        player = self._player()
+
+        self.assertNotEqual(player.pip_canvas.itemcget(player._pip_cover_card, "state"),
+                            "hidden")
+        self.assertNotEqual(player.pip_canvas.itemcget(player._pip_cover_note, "state"),
+                            "hidden")
+
+    def test_cover_is_cleared_when_nothing_is_playing(self):
+        player = self._player()
+        with Image.open(BytesIO(_cover_bytes())) as cover:
+            image = cover.convert("RGB")
+            small = image.resize((36, 36), Image.Resampling.LANCZOS)
+            large = image.resize((58, 58), Image.Resampling.LANCZOS)
+        player._cover_url = "probe"
+        player._set_cover(small, large, "probe", image)
+        self.assertEqual(player.pip_canvas.itemcget(player._pip_cover_card, "state"), "hidden")
+
+        player._apply((json.dumps({"title": "", "art": ""}), "current"))
+
+        self.assertEqual(player._cover_url, "")
+        self.assertNotEqual(player.pip_canvas.itemcget(player._pip_cover_card, "state"),
+                            "hidden")
+
+    def test_the_whole_pip_card_moves_with_the_pointer(self):
+        player = self._player()
+        player.show_pip()
+        player.root.update()
+
+        self.assertTrue(player.pip_canvas.bind("<ButtonPress-1>"))
+        self.assertTrue(player.pip_canvas.bind("<B1-Motion>"))
+        start = (player.pip.winfo_x(), player.pip.winfo_y())
+        press = type("E", (), {"x": 200, "y": 150, "x_root": start[0] + 200,
+                               "y_root": start[1] + 150})()
+        move = type("E", (), {"x": 240, "y": 180, "x_root": start[0] + 240,
+                              "y_root": start[1] + 180})()
+        player._pip_press(press)
+        self.assertFalse(player._seeking_bar)
+        player._pip_motion(move)
+        player.root.update()
+
+        self.assertEqual((player.pip.winfo_x(), player.pip.winfo_y()),
+                         (start[0] + 40, start[1] + 30))
+        player._pip_release(move)
+        self.assertIsNone(player._drag_from)
+
+    def test_context_menu_is_not_left_under_the_bar(self):
+        player = self._player()
+        seen = {}
+
+        def popup(*_args):
+            seen["open"] = player._menu_open
+            seen["topmost"] = bool(int(player.strip.attributes("-topmost")))
+            seen["covered"] = player._covered()
+
+        with mock.patch.object(mini_player.tk.Menu, "tk_popup", popup), \
+                mock.patch.object(mini_player.tk.Menu, "grab_release"), \
+                mock.patch.object(mini_player.tk.Menu, "destroy"), \
+                mock.patch("win32gui.SetWindowPos"):
+            player._show_pattern_menu(type("E", (), {"x_root": 100, "y_root": 1000})())
+
+        # Mientras la lista está abierta la barra deja de ir por delante y no
+        # se vuelve a subir aunque el menú la cubra.
+        self.assertTrue(seen["open"])
+        self.assertFalse(seen["topmost"])
+        self.assertFalse(seen["covered"])
+        self.assertFalse(player._menu_open)
+        self.assertTrue(bool(int(player.strip.attributes("-topmost"))))
+
+    def test_pip_has_rounded_corners_and_a_thin_border(self):
+        player = self._player()
+
+        card = player._round_pip_frame(player._pip_frame_image(0.0))
+
+        self.assertEqual(card.size, (player._pip_px(mini_player.PIP_WIDTH),
+                                     player._pip_px(mini_player.PIP_HEIGHT)))
+        # Las esquinas llevan el color clave (se recortan) y el canto no es el
+        # del fondo: la tarjeta acaba en curva, no en un corte recto.
+        self.assertEqual(card.getpixel((0, 0)), mini_player.PIP_KEY_RGB)
+        self.assertNotEqual(card.getpixel((card.width // 2, card.height // 2)),
+                            mini_player.PIP_KEY_RGB)
+        self.assertNotEqual(card.getpixel((card.width // 2, 0)),
+                            card.getpixel((card.width // 2, 8)))
+
+    def test_icon_colours_follow_the_cover(self):
+        player = self._player()
+        with Image.open(BytesIO(_cover_bytes())) as cover:
+            player._cover_image = cover.convert("RGB").copy()
+
+        player._rebuild_backdrop()
+        player._set_enabled(True)
+
+        self.assertIsNotNone(player._icon_accent)
+        self.assertEqual(player.strip_canvas.itemcget(player.strip_prev, "fill"),
+                         player._icon_accent)
+        self.assertEqual(player.pip_canvas.itemcget(player.play, "fill"),
+                         player._icon_accent)
+
+    def test_text_speed_and_size_come_from_the_settings(self):
+        player = self._player()
+        app_settings.save_settings({"mini_player_text_speed": 50,
+                                    "mini_player_text_scale": 150})
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=False), \
+                mock.patch.object(mini_player.MiniPlayer, "_raise_window"):
+            player._update_visibility()
+
+        self.assertEqual(player._marquee_ms, mini_player.MARQUEE_MS * 2)
+        self.assertEqual(int(player._title_font.cget("size")),
+                         -player._text_px(mini_player.STRIP_TITLE_SIZE))
+        self.assertEqual(int(player._artist_font.cget("size")),
+                         -player._text_px(mini_player.STRIP_ARTIST_SIZE))
+        self.assertGreater(int(player._artist_font.cget("size")),
+                           int(player._title_font.cget("size")))
+        self.assertGreater(player._text_px(9), player.s(9))
+
+    def test_the_title_is_bigger_than_the_artist(self):
+        player = self._player()
+
+        self.assertGreater(abs(int(player._title_font.cget("size"))),
+                           abs(int(player._artist_font.cget("size"))))
+        self.assertGreater(player._pip_title_font.cget("size"),
+                           player._pip_artist_font.cget("size"))
+
     def test_seek_bar_sends_an_absolute_position(self):
         player = self._player()
         player._state = {"duration": 200.0}
         player._send = mock.Mock()
-        event = type("Event", (), {"x": 50})()
+        left, top, right, bottom = player._pip_bar_rect
+        event = type("Event", (), {"x": left + (right - left) // 2,
+                                   "y": (top + bottom) // 2})()
 
-        player._bar_press(event)
-        player._bar_release(event)
+        player._pip_press(event)
+        player._pip_release(event)
 
         player._send.assert_called_once()
         self.assertEqual(player._send.call_args[0][0], "seek")
@@ -254,6 +812,64 @@ class MiniPlayerWindowTests(unittest.TestCase):
         with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=False):
             player._update_visibility()
         self.assertTrue(player._strip_shown)
+
+    def test_the_over_fullscreen_setting_keeps_the_strip_visible(self):
+        player = self._player()
+        app_settings.save_settings({"mini_player_over_fullscreen": True})
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=True), \
+                mock.patch.object(mini_player.MiniPlayer, "_covered", return_value=False):
+            player._update_visibility()
+
+        self.assertTrue(player._strip_shown)
+        self.assertEqual(player.strip.state(), "normal")
+
+    def test_the_over_fullscreen_mode_reasserts_the_strip_above_the_game(self):
+        player = self._player()
+        app_settings.save_settings({"mini_player_over_fullscreen": True})
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=True), \
+                mock.patch.object(mini_player.MiniPlayer, "_covered", return_value=False):
+            player._update_visibility()
+
+        self.assertTrue(player._over_fullscreen_active)
+        with mock.patch.object(mini_player.MiniPlayer, "_raise_window") as raised, \
+                mock.patch.object(player, "_raise_all") as full:
+            player._topmost_tick()
+
+        self.assertTrue(raised.called, "la barra debe reafirmarse sobre el juego")
+        self.assertFalse(full.called)
+
+    def test_over_fullscreen_makes_the_bar_transparent_to_the_mouse(self):
+        player = self._player()
+        app_settings.save_settings({"mini_player_over_fullscreen": True})
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=True), \
+                mock.patch.object(mini_player.MiniPlayer, "_covered", return_value=False), \
+                mock.patch.object(player, "_apply_mouse_passthrough") as passthrough:
+            player._update_visibility()
+
+        passthrough.assert_called_once_with(True)
+
+    def test_fullscreen_hides_the_unusable_controls_and_narrows_the_bar(self):
+        player = self._player()
+        full_width = player._strip_width
+        app_settings.save_settings({"mini_player_over_fullscreen": True})
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=True), \
+                mock.patch.object(mini_player.MiniPlayer, "_covered", return_value=False):
+            player._update_visibility()
+
+        self.assertTrue(player._compact_fullscreen)
+        self.assertLess(player._strip_width, full_width)
+        self.assertEqual(player.strip_canvas.itemcget(player.strip_play, "state"), "hidden")
+
+        with mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=False):
+            player._update_visibility()
+
+        self.assertFalse(player._compact_fullscreen)
+        self.assertEqual(player._strip_width, full_width)
+        self.assertNotEqual(player.strip_canvas.itemcget(player.strip_play, "state"), "hidden")
 
     def test_strip_has_the_full_set_of_controls(self):
         player = self._player()
@@ -293,6 +909,30 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.assertEqual(player.strip_text(player.strip_volume), "\uE995")
         self.assertNotEqual(mini_player.GLYPH_MUTE, "\uE995")
 
+    def test_the_volume_icon_sits_level_with_the_row(self):
+        player = self._player()
+        row = player.s(24)
+
+        # En Fluent todos los glifos son de la misma fuente: no hay que moverlo.
+        player._set_icon_theme("fluent")
+        self.assertEqual(player._volume_lift(player.s(player._icon_size)), 0)
+        self.assertEqual(player.strip_canvas.coords(player.strip_volume)[1], row)
+
+        # En el tema de símbolos Windows dibuja el altavoz con otra fuente y
+        # sale unos píxeles alto: se baja para dejarlo a nivel de la fila.
+        player._set_icon_theme("clasico")
+        lift = player._volume_lift(player.s(player._icon_size))
+        self.assertGreater(lift, 0)
+        self.assertEqual(player.strip_canvas.coords(player.strip_volume)[1], row + lift)
+        self.assertEqual(player.strip_canvas.coords(player.strip_play)[1], row)
+        self.assertEqual(player.pip_canvas.coords(player.volume_button)[1],
+                         player.px(134) + player._volume_lift(
+                             player._pip_px(player._icon_size + 1)))
+
+        # El altavoz de Cyberpunk es un emoji y ya viene centrado.
+        player._set_icon_theme("cyber")
+        self.assertEqual(player._volume_lift(player.s(player._icon_size)), 0)
+
     def test_every_icon_theme_is_complete(self):
         claves = ("prev", "play", "pause", "next", "shuffle", "heart", "heart_on",
                   "copy", "open", "close", "gallery")
@@ -314,11 +954,12 @@ class MiniPlayerWindowTests(unittest.TestCase):
                          mini_player.ICON_THEMES["cyber"]["colour"])
         self.assertEqual(player.strip_text(player.strip_volume),
                          mini_player.volume_glyph(player._volume, "cyber"))
-        # Las barras del volumen cambian con el nivel.
+        # El altavoz cambia con el nivel y se apaga al silenciar.
         self.assertEqual(mini_player.volume_glyph(0.0, "cyber"),
-                         mini_player._VOLUME_BARS[0])
-        self.assertEqual(mini_player.volume_glyph(1.0, "cyber"),
-                         mini_player._VOLUME_BARS[3])
+                         mini_player._GLYPH_SPEAKER_OFF)
+        self.assertEqual(mini_player.volume_glyph(1.0, "cyber"), mini_player._VOLUME_SPEAKERS[2])
+        self.assertNotEqual(mini_player.volume_glyph(0.1, "cyber"),
+                            mini_player.volume_glyph(0.9, "cyber"))
 
     def test_switching_theme_keeps_the_row_inside_the_strip(self):
         player = self._player()
@@ -342,6 +983,67 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.assertFalse(player._strip_volume_open)
         self.assertEqual(player.strip_volume_window.state(), "withdrawn")
 
+    def _volume_event(self, player, widget, fraction):
+        height = max(1, widget.winfo_height())
+        top, bottom = player.px(8), height - player.px(4)
+        span = max(1.0, float(bottom - top))
+        return mock.Mock(widget=widget, y=round(bottom - fraction * span))
+
+    def _wait_volume(self, player, timeout=2.0):
+        limit = time.monotonic() + timeout
+        while player._volume_sending and time.monotonic() < limit:
+            time.sleep(0.01)
+
+    def test_volume_follows_the_slider_while_dragging(self):
+        player = self._player()
+        player._pip_enabled = True
+        player.toggle_volume_panel()
+        player.root.update()
+        sent = []
+
+        def answer(action, song=None, value=None):
+            sent.append((action, value))
+            return f"Volumen de YouTube Music al {value}%.", "verified"
+
+        with mock.patch("core.zero_browser.zero_browser.request", side_effect=answer):
+            player._volume_press(self._volume_event(player, player.volume_panel, 0.2))
+            player._volume_move(self._volume_event(player, player.volume_panel, 0.8))
+            self._wait_volume(player)
+            player._volume_release(self._volume_event(player, player.volume_panel, 0.6))
+            self._wait_volume(player)
+
+        # Antes solo se mandaba al soltar: el sonido no seguía al dedo.
+        values = [value for action, value in sent if action == "volume"]
+        self.assertTrue(values, "el volumen debe mandarse sin soltar el deslizador")
+        self.assertTrue(any(abs(value - 20) <= 2 for value in values), values)
+        self.assertTrue(any(abs(value - 80) <= 2 for value in values), values)
+        self.assertAlmostEqual(sent[-1][1], 60, delta=2)
+
+    def test_the_poll_does_not_snap_the_slider_back(self):
+        player = self._player()
+        player._volume = 0.8
+
+        with mock.patch("core.zero_browser.zero_browser.request",
+                        return_value=("Volumen de YouTube Music al 80%.", "verified")):
+            player._queue_volume(80)
+            self._wait_volume(player)
+            player._apply((json.dumps({"title": "Magnetic", "volume": 12}), "current"))
+
+        # La lectura del navegador llega con retraso: no puede devolver el pomo.
+        self.assertAlmostEqual(player._volume, 0.8, places=2)
+
+    def test_the_card_slider_stays_open_while_dragging(self):
+        player = self._player()
+        player.toggle_volume_panel()
+
+        player._volume_dragging = True
+        player._hide_volume_when_idle()
+        self.assertTrue(player._volume_open)
+
+        player._volume_dragging = False
+        player._hide_volume_when_idle()
+        self.assertFalse(player._volume_open)
+
     def test_title_and_artist_start_on_the_left(self):
         player = self._player()
 
@@ -360,18 +1062,34 @@ class MiniPlayerWindowTests(unittest.TestCase):
 
         state = player._marquees["title"]
         self.assertTrue(state["active"])
-        # Una sola copia: el trozo visible nunca puede superponerse con otro.
-        self.assertEqual(player.strip_canvas.itemcget(player.strip_title_next, "text"), "")
+        # El carácter que entra por la derecha va en la segunda copia.
+        self.assertTrue(player.strip_canvas.itemcget(player.strip_title_next, "text"))
         visible = player.strip_text(player.strip_title)
         self.assertLessEqual(player._title_font.measure(visible), player._text_max)
         self.assertNotEqual(visible, long_title)
 
+        player._marquee_last -= 0.2
         player._marquee_tick()
         player._stop_marquee()
-        self.assertGreater(state["index"], 0)
+        self.assertTrue(state["index"] > 0 or state["offset"] > 0)
         slid = player.strip_text(player.strip_title)
+        self.assertLess(player.strip_canvas.coords(player.strip_title)[0], player._text_x)
         self.assertLessEqual(player._title_font.measure(slid), player._text_max)
-        self.assertNotEqual(slid, visible)
+
+    def test_the_carousel_moves_in_pixels_between_characters(self):
+        player = self._player()
+        long_title = ("NieR Replicant Song of the Ancients / Fate Headphone Mix "
+                      "(Orchestral Arrangement Deluxe Edition)")
+        player._apply_text(long_title, "Nuadacube")
+        state = player._marquees["title"]
+        index = state["index"]
+
+        player._marquee_last -= 0.03
+        player._marquee_tick()
+        player._stop_marquee()
+
+        self.assertEqual(state["index"], index)
+        self.assertGreater(state["offset"], 0.0)
 
     def test_short_titles_do_not_scroll(self):
         player = self._player()
@@ -385,39 +1103,30 @@ class MiniPlayerWindowTests(unittest.TestCase):
 
     def test_album_colors_build_the_animated_backdrop(self):
         player = self._player()
-        app_settings.save_settings({"mini_player_pattern": "onda"})
         player._pattern = "onda"
         with Image.open(BytesIO(_cover_bytes())) as cover:
             player._cover_image = cover.convert("RGB").copy()
 
         player._rebuild_backdrop()
 
-        deadline = time.time() + 20
-        while time.time() < deadline and not player._frames:
-            player._drain()
-            player.root.update()
-            time.sleep(0.05)
-        self.assertTrue(player._frames, "el fondo animado no se generó")
-        self.assertEqual(len(player._frames), player._frame_count())
         expected = (player._strip_width, player._bar_height)
-        self.assertEqual((player._frames[0].width(), player._frames[0].height()), expected)
+        first = player._strip_frame(0.0)
+        second = player._strip_frame(0.4)
+        self.assertEqual(first.size, expected)
+        self.assertNotEqual(first.tobytes(), second.tobytes(), "el fondo debe moverse")
+        self.assertEqual((player._bg_photo.width(), player._bg_photo.height()), expected)
 
     def test_static_pattern_does_not_schedule_animation_frames(self):
         player = self._player()
-        app_settings.save_settings({"mini_player_pattern": "fijo"})
         player._pattern = "fijo"
         with Image.open(BytesIO(_cover_bytes())) as cover:
             player._cover_image = cover.convert("RGB").copy()
 
         player._rebuild_backdrop()
-        deadline = time.time() + 20
-        while time.time() < deadline and not player._frames:
-            player._drain()
-            player.root.update()
-            time.sleep(0.05)
 
-        self.assertTrue(player._frames)
         self.assertIsNone(player._frame_job)
+        self.assertEqual((player._bg_photo.width(), player._bg_photo.height()),
+                         (player._strip_width, player._bar_height))
 
     def test_fps_limit_never_exceeds_the_screen(self):
         player = self._player()
@@ -426,7 +1135,21 @@ class MiniPlayerWindowTests(unittest.TestCase):
             player._fps_setting = 30
             self.assertEqual(player._target_fps(), 30)
             player._fps_setting = 0
-            self.assertEqual(player._target_fps(), album_backdrop.refresh_rate())
+            self.assertEqual(player._target_fps(),
+                             min(album_backdrop.refresh_rate(), 60))
+
+    def test_low_speed_caps_the_backdrop_at_60_fps(self):
+        player = self._player()
+        player._speed = 0.1
+
+        with mock.patch.object(mini_player.album_backdrop, "refresh_rate", return_value=144), \
+                mock.patch.object(mini_player.ui_layout, "on_battery", return_value=False):
+            self.assertEqual(player._target_fps(), 60)
+
+        player._speed = 0.5
+        with mock.patch.object(mini_player.album_backdrop, "refresh_rate", return_value=144), \
+                mock.patch.object(mini_player.ui_layout, "on_battery", return_value=False):
+            self.assertEqual(player._target_fps(), 144)
 
     def test_battery_falls_back_to_30_fps(self):
         player = self._player()
@@ -434,6 +1157,19 @@ class MiniPlayerWindowTests(unittest.TestCase):
         with mock.patch.object(mini_player.ui_layout, "on_battery", return_value=True):
             player._fps_setting = 0
             self.assertEqual(player._target_fps(), 30)
+
+    def test_placing_the_strip_reads_its_monitor_refresh_rate(self):
+        player = self._player()
+        player._fps = 60
+        player._speed = 0.5
+
+        with mock.patch.object(mini_player, "window_handle", return_value=123), \
+                mock.patch.object(mini_player.album_backdrop, "refresh_rate",
+                                  return_value=144) as rate:
+            player._place_strip()
+
+        rate.assert_called_once_with(123)
+        self.assertEqual(player._fps, 144)
 
     def test_shell_windows_are_not_treated_as_fullscreen(self):
         with mock.patch.object(mini_player, "_process_name", return_value="explorer.exe"):
@@ -490,41 +1226,43 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.assertEqual(sorted(grouped), sorted(album_backdrop.PATTERNS))
         self.assertEqual(len(grouped), len(set(grouped)))
 
-    def test_every_speed_advances_one_frame_per_tick(self):
+    def test_every_speed_advances_the_phase_at_the_same_cadence(self):
         player = self._player()
         player._fps = 100
         player._reactive = False
 
         for speed in (0.2, 0.5, 1.0, 2.0, 3.0):
             player._speed = speed
-            count = player._frame_count()
-            player._frames = [None] * count
-            interval = player._frame_interval()
-            steps = player._advance_speed() * interval / 1000.0 * count
-            self.assertAlmostEqual(steps, 1.0, delta=0.1, msg=f"velocidad {speed}")
+            # Un turno por refresco, sea cual sea la velocidad: lo que cambia es
+            # cuánto avanza la fase en ese turno.
+            self.assertEqual(player._frame_interval(), 10)
+            self.assertGreater(player._advance_speed(), 0)
 
-    def test_sound_never_repeats_a_frame(self):
+    def test_sound_keeps_the_cadence_and_only_changes_the_pace(self):
         player = self._player()
         player._fps = 100
         player._reactive = True
         player._speed = 0.5
-        count = player._frame_count()
-        player._frames = [None] * count
+        player._state = {"title": "Magnetic", "playing": True}
+        cadence = player._frame_interval()
+        previous = 0.0
+        cadence = player._frame_interval()
 
         for level in (0.0, 0.15, 0.4, 1.0):
             player._level.value = level
-            interval = player._frame_interval()
-            steps = player._advance_speed() * interval / 1000.0 * count
-            # Nunca se queda en el mismo fotograma (eso sí se vería a tirones);
-            # con mucho volumen el bucle puede saltarse alguno, que no se nota.
-            self.assertGreaterEqual(steps, 0.85, msg=f"nivel {level}")
-            self.assertLessEqual(steps, 1.35, msg=f"nivel {level}")
+            # El ritmo no cambia con el sonido (eso era lo que daba tirones);
+            # lo que cambia es cuánto avanza el fondo en cada turno.
+            self.assertEqual(player._frame_interval(), cadence)
+            pace = player._advance_speed()
+            self.assertGreaterEqual(pace, previous, msg=f"nivel {level}")
+            previous = pace
         player._level.value = 0.0
 
     def test_idle_backdrop_is_as_fluid_as_playing(self):
         player = self._player()
         player._fps = 100
-        player._frames = [None] * player._frame_count()
+        player._reactive = False
+        player._speed = 3.0
 
         self.assertEqual(player._state, {})
         intervalo, _avance = player._next_step()
@@ -532,23 +1270,27 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.assertGreaterEqual(1000 / intervalo, 50)
 
         player._state = {"title": "Magnetic", "playing": True}
-        intervalo, avance = player._next_step()
-        self.assertGreaterEqual(1000 / intervalo, 50)
+        suave, avance = player._next_step()
+        self.assertEqual(suave, player._frame_interval())
         self.assertAlmostEqual(avance, player._advance_speed())
+        # Sin canción va más despacio (menos CPU) pero nunca más a tirones.
+        self.assertGreaterEqual(intervalo, suave)
 
-    def test_clean_edges_keep_the_fade_still(self):
-        colors = [(120, 30, 40), (20, 40, 120)]
-        scenes = album_backdrop.frames(colors, (200, 32), "particulas", count=8)
-        gradient = album_backdrop.frames(colors, (200, 32), "barrido", count=8)
+    def test_the_wings_are_repainted_only_when_the_edge_changes(self):
+        player = self._player()
+        frame = Image.new("RGB", (player._strip_width, player._bar_height), (40, 70, 90))
 
-        self.assertTrue(mini_player.MiniPlayer._edges_are_static(scenes))
-        self.assertFalse(mini_player.MiniPlayer._edges_are_static(gradient))
-        self.assertFalse(mini_player.MiniPlayer._edges_are_static([]))
+        player._paint_feathers()
+        with mock.patch.object(mini_player.album_backdrop, "wings_bytes",
+                               wraps=album_backdrop.wings_bytes) as spy:
+            player._paint_strip_edge(frame)
+            player._paint_strip_edge(frame)
+
+        self.assertEqual(spy.call_count, 1, "el borde no cambió: no hay que repintarlo")
 
     def test_hidden_strip_does_not_start_the_frame_timer(self):
         player = self._player()
         player._fps = 100
-        player._frames = [ImageTk.PhotoImage(Image.new("RGB", (8, 8), "red"), master=player.strip)]
         player._pattern = "onda"
         player._strip_shown = False
 
@@ -560,39 +1302,97 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.assertIsNotNone(player._frame_job)
         player._stop_frames()
 
-    def test_low_speed_gets_more_frames(self):
+    def test_the_card_animates_even_with_the_strip_hidden(self):
         player = self._player()
         player._fps = 100
         player._speed = 1.0
+        player._reactive = False
+        player._state = {"title": "Magnetic", "playing": True}
+        player._pattern = "particulas"
+        player._strip_shown = False
+        painted = []
 
-        self.assertGreater(player._frame_count(), 0)
-        slow = player._frame_count()
-        player._speed = 0.5
-        self.assertGreater(player._frame_count(), slow)
-        self.assertLessEqual(player._frame_count(), mini_player.FRAME_CAP)
+        with mock.patch.object(mini_player.MiniPlayer, "pip_visible", True), \
+                mock.patch.object(player, "_paint_pip_frame",
+                                  side_effect=lambda *args: painted.append(player._phase)):
+            player._start_frames()
+            self.assertIsNotNone(player._frame_job)
+            player._animate(10)
+            player._animate(10)
+        player._stop_frames()
+
+        # La tarjeta no se congela cuando la franja está oculta (pantalla completa).
+        self.assertEqual(len(painted), 2)
+        self.assertAlmostEqual(player._phase, 0.02, places=3)
+
+    def test_the_cadence_is_one_turn_per_refresh(self):
+        player = self._player()
+
+        player._fps = 100
+        self.assertEqual(player._frame_interval(), 10)
+        player._fps = 60
+        self.assertEqual(player._frame_interval(), 17)
+        # La velocidad solo cambia el avance de la fase, no la cadencia.
+        player._speed = 0.25
+        self.assertEqual(player._frame_interval(), 17)
 
     def test_speed_changes_the_animation_pace(self):
         player = self._player()
         player._fps = 100
-        player._speed = 2.0
+        player._speed = 1.0
         player._reactive = False
         player._strip_shown = True
         player._state = {"title": "Magnetic", "playing": True}
-        player._frames = [ImageTk.PhotoImage(Image.new("RGB", (8, 8), "red"), master=player.strip)]
 
         player._animate(10)
         player._animate(10)
         player._stop_frames()
 
-        self.assertAlmostEqual(player._phase, 0.04, places=3)
+        self.assertAlmostEqual(player._phase, 0.02, places=3)
+
+    def test_sound_reacts_even_at_the_slowest_speed(self):
+        player = self._player()
+        player._fps = 100
+        player._speed = 0.01
+        player._reactive = True
+        player._level.value = 1.0
+        player._gain = 1.0
+        player._state = {"title": "Magnetic", "playing": True}
+
+        self.assertGreater(player._advance_speed(), 0.02)
+
+        player._speed = 0.2
+        fast = player._advance_speed()
+        self.assertGreater(fast, 0.2)
+        player._speed = 0.01
+        self.assertLess(player._advance_speed(), fast)
+        player._level.value = 0.0
+
+    def test_idle_backdrop_is_slower_and_ignores_external_audio(self):
+        player = self._player()
+        player._speed = 0.2
+        player._reactive = True
+        player._level.value = 1.0
+        player._state = {}
+
+        idle = player._advance_speed()
+        self.assertAlmostEqual(idle, 0.1, places=3)
+
+        player._state = {"title": "Magnetic", "playing": False, "paused": True}
+        self.assertAlmostEqual(player._advance_speed(), 0.1, places=3)
+
+        player._state = {"title": "Magnetic", "playing": True}
+        playing = player._advance_speed()
+        self.assertGreater(playing, idle)
+        self.assertLessEqual(playing, 1.0)
+        player._level.value = 0.0
 
     def test_music_makes_the_animation_move_faster(self):
         player = self._player()
         player._fps = 100
-        player._speed = 2.0
+        player._speed = 0.2
         player._strip_shown = True
         player._state = {"title": "Magnetic", "playing": True}
-        player._frames = [ImageTk.PhotoImage(Image.new("RGB", (8, 8), "red"), master=player.strip)]
 
         player._reactive = False
         player._animate(10)
@@ -612,10 +1412,9 @@ class MiniPlayerWindowTests(unittest.TestCase):
     def test_rebuilding_the_backdrop_keeps_the_loop_phase(self):
         player = self._player()
         player._phase = 0.42
-        frames = [Image.new("RGB", (player._strip_width, player._bar_height), "red")]
-
         player._fingerprint = ("algo",)
-        player._set_frames(("algo",), frames)
+
+        player._rebuild_backdrop()
 
         self.assertAlmostEqual(player._phase, 0.42, places=3)
         player._stop_frames()
@@ -625,8 +1424,11 @@ class MiniPlayerWindowTests(unittest.TestCase):
         player._apply_text("T" * 200, "Artista")
         text = player.strip_text(player.strip_title)
 
-        self.assertTrue(text.endswith("…"))
+        self.assertLess(len(text), 200)
         self.assertLessEqual(player._title_font.measure(text), player._text_max)
+        # La ventana se corta y el resto entra por la segunda copia.
+        self.assertTrue(player.strip_canvas.itemcget(player.strip_title_next, "text")
+                        or text.endswith("…"))
         player._stop_marquee()
 
     def test_width_setting_relayouts_the_strip(self):
@@ -652,13 +1454,35 @@ class MiniPlayerWindowTests(unittest.TestCase):
 
     def test_strip_is_finished_with_a_fade_on_both_sides(self):
         player = self._player()
-        player._paint_feathers(0)
+        player._paint_feathers()
 
         self.assertIsNotNone(player._wings)
         wings = player._wings
-        self.assertEqual(wings.width, player._feather_px * 2 + player._strip_width)
-        self.assertEqual(wings._point.x + player._feather_px, player._strip_x)
+        left, right = player._wing_extent()
+        self.assertEqual(wings.width, left + player._strip_width + right)
+        self.assertEqual(wings._point.x + left, player._strip_x)
         self.assertEqual(wings._point.y, player._screen_bottom - player._bar_height)
+
+    def test_fade_never_leaves_the_monitor_of_the_bar(self):
+        player = self._player()
+        left, right = player._wing_extent()
+
+        self.assertEqual(left, player._strip_x - player._area[0])
+        self.assertGreaterEqual(player._strip_x - left, player._area[0])
+        self.assertLessEqual(player._strip_x + player._strip_width + right, player._area[2])
+
+        player._strip_x = player._area[0]
+        self.assertEqual(player._wing_extent()[0], 0)
+        player._strip_x = player._area[2] - player._strip_width
+        self.assertEqual(player._wing_extent()[1], 0)
+
+    def test_left_fade_has_room_so_it_never_looks_cut(self):
+        player = self._player()
+
+        left, _right = player._wing_extent()
+
+        self.assertEqual(left, player._feather_px)
+        self.assertGreaterEqual(player._strip_x - player._area[0], player._feather_px)
 
     def test_wings_leave_the_middle_transparent(self):
         frame = album_backdrop.frame_image([(200, 60, 40), (30, 90, 160)], (300, 20), 0.0, "onda")
@@ -673,11 +1497,12 @@ class MiniPlayerWindowTests(unittest.TestCase):
 
     def test_fade_follows_the_strip_transparency(self):
         player = self._player()
-        player._paint_feathers(0)
+        player._paint_feathers()
         app_settings.save_settings({"mini_player_opacity": 40})
 
         with mock.patch.object(mini_player.album_backdrop, "wings_bytes",
-                               wraps=album_backdrop.wings_bytes) as spy:
+                               wraps=album_backdrop.wings_bytes) as spy, \
+                mock.patch.object(mini_player, "foreground_is_fullscreen", return_value=False):
             player._update_visibility()
 
         self.assertAlmostEqual(player._alpha, 0.4, places=2)

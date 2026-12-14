@@ -212,6 +212,16 @@ class PresenceLoopTests(unittest.TestCase):
         sent = self._run([_track(playback="Paused")])
         self.assertNotIn("timestamps", sent[0])
 
+    def test_a_duration_that_arrives_late_republishes_the_progress_bar(self):
+        loading = _track(duration=0.0, position=1.0)
+        ready = _track(duration=160.0, position=1.0)
+        sent = self._run([loading, ready, None], _Catalog(""))
+
+        self.assertEqual(len(sent), 3)
+        self.assertNotIn("end", sent[0]["timestamps"])
+        self.assertEqual(sent[1]["timestamps"]["end"] - sent[1]["timestamps"]["start"], 160)
+        self.assertIsNone(sent[2])
+
     def test_watcher_publishes_track_changes_as_they_happen(self):
         watcher = _FakeWatcher([_track(title="Heaven", details="Shihoko Hirata"), None])
 
