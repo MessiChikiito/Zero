@@ -435,14 +435,25 @@ def _process_name(handle):
     return name
 
 
+def _shell_fullscreen():
+    """Estado de la sesión que informa Windows (3 = juego D3D en exclusiva)."""
+    if os.name != "nt":
+        return 0
+    try:
+        import ctypes
+
+        state = ctypes.c_int()
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return 0
+        return int(state.value)
+    except (AttributeError, OSError, ValueError):
+        return 0
+
+
 def foreground_is_fullscreen(own=()):
     """True si la app en primer plano ocupa todo su monitor (juego, vídeo…)."""
     if os.name != "nt":
         return False
-    # No basta con que Windows diga que hay un juego a pantalla completa: eso
-    # sigue siendo cierto al cambiar a otra ventana. Si se usase ese dato a
-    # secas, la barra se quedaría en modo compacto y sin clics aunque el juego
-    # ya no estuviera delante. La geometría de la ventana en primer plano manda.
     import ctypes
     from ctypes import wintypes
 
@@ -468,6 +479,13 @@ def foreground_is_fullscreen(own=()):
     process = _process_name(handle)
     if process in _SHELL_PROCESSES or process in {"pythonw.exe", "python.exe"}:
         return False
+    # Un juego D3D en pantalla completa exclusiva no expone una ventana con la
+    # geometría del monitor (D3DProxyWindow se queda con un rectángulo interno),
+    # así que la comprobación por tamaño nunca lo detectaba y la barra dejaba de
+    # ponerse pequeña. Windows sí lo informa, y solo mientras ese juego está
+    # delante: al cambiar de ventana el estado vuelve a 0.
+    if _shell_fullscreen() == 3:
+        return True
     cloaked = ctypes.c_int()
     try:
         if ctypes.windll.dwmapi.DwmGetWindowAttribute(

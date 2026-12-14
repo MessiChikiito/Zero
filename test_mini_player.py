@@ -1172,7 +1172,31 @@ class MiniPlayerWindowTests(unittest.TestCase):
         self.assertEqual(player._fps, 144)
 
     def test_shell_windows_are_not_treated_as_fullscreen(self):
-        with mock.patch.object(mini_player, "_process_name", return_value="explorer.exe"):
+        with mock.patch.object(mini_player, "_process_name", return_value="explorer.exe"), \
+                mock.patch.object(mini_player, "_shell_fullscreen", return_value=3):
+            self.assertFalse(mini_player.foreground_is_fullscreen())
+
+    def test_exclusive_fullscreen_games_shrink_the_strip(self):
+        # D3DProxyWindow no cubre el monitor, así que la geometría no basta:
+        # Windows informa del juego D3D en exclusiva con el estado 3.
+        with mock.patch.object(mini_player, "_process_name", return_value="re6.exe"), \
+                mock.patch.object(mini_player, "_shell_fullscreen", return_value=3), \
+                mock.patch("win32gui.IsWindowVisible", return_value=True), \
+                mock.patch("win32gui.IsIconic", return_value=False), \
+                mock.patch("win32gui.GetClassName", return_value="RE6"), \
+                mock.patch("win32gui.GetWindowLong", return_value=0), \
+                mock.patch("ctypes.windll.user32.GetForegroundWindow", return_value=4242):
+            self.assertTrue(mini_player.foreground_is_fullscreen())
+
+    def test_a_presentation_state_alone_does_not_count_as_fullscreen(self):
+        with mock.patch.object(mini_player, "_process_name", return_value="app.exe"), \
+                mock.patch.object(mini_player, "_shell_fullscreen", return_value=4), \
+                mock.patch("win32gui.IsWindowVisible", return_value=True), \
+                mock.patch("win32gui.IsIconic", return_value=False), \
+                mock.patch("win32gui.GetClassName", return_value="Window"), \
+                mock.patch("win32gui.GetWindowLong", return_value=0), \
+                mock.patch("ctypes.windll.dwmapi.DwmGetWindowAttribute", return_value=1), \
+                mock.patch("ctypes.windll.user32.GetForegroundWindow", return_value=4243):
             self.assertFalse(mini_player.foreground_is_fullscreen())
 
     def test_visible_strip_is_raised_when_something_covers_it(self):
